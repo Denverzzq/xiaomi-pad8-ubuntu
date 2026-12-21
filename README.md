@@ -2,8 +2,12 @@
 
 > [!IMPORTANT] 
 > - 测试机型：Xiaomi Pad 8 12+256G HyperOS 4.0.12.0。
-> - 解锁BL及root自行解决
-> - 代码及工程文档在项目完成后一并提交，目前只更新项目进度
+> - 解锁BL及root自行解决。
+> - 代码及工程文档在项目完成后一并提交，目前只更新项目进度。
+
+> [!TIP]
+> docs应当是给AI读的，人类不适合阅读。后续会撰写适合人类阅读的文档。
+---
 
 # Xiaomi Pad 8 (`yupei` / P82) Mainline Linux
 
@@ -13,6 +17,8 @@
 > - 本项目仅适用于 **小米平板 8（`yupei` / SM8735P，`msm-id=0x2b6`，`miboard-id=0xa`）**，**严禁**与小米平板 8 Pro（`piano` / SM8750P）的镜像或 DTB 混用。
 > - 目前 Stage 1–3b 的全部实机验证均通过 **`fastboot boot` 纯内存（RAM）启动**完成，**不写入 UFS、不修改分区表、不触碰 `dtbo` / `vbmeta` / A/B 槽位**。
 > - 本仓库**不包含**任何私有固件、原厂分区转储、设备标定数据（如传感器 persist registry）或个人隐私信息。
+
+
 
 ---
 
