@@ -1,103 +1,114 @@
-# 小米平板 8（`yupei` / SM8735P）主线 Linux + Ubuntu 26.04 移植规划
+# 小米平板 8（`yupei` / SM8735P）主线 Linux + Ubuntu 26.04 移植工程规划与进度总览
 
-> [!IMPORTANT]
-> **前置基线**：[硬件基线与启动契约](yupei-hardware-baseline.md)  
-> **安全红线**：Stage 1–4 阶段的全部内核验证均严格通过 `fastboot boot` **纯内存启动**完成，**严禁写入 UFS、严禁修改分区表、严禁刷写 A/B 槽位、`dtbo` 或 `vbmeta`**。
+> **文档状态**：✅ 已同步至 Stage 4b 实机验收基线与 Stage 5 调研结论  
+> **目标机型**：小米平板 8（`yupei` / P82，型号 `25097RP43C`，SoC **Qualcomm SM8735P / TunaP**，`msm-id=0x2b6`，`soc_id=694`，`miboard-id=0xa`）  
+> **当前代码基线**：`~/yupei-work/linux-yupei` 分支 `yupei/stage4`（commit `b8d26f2d1`，内核 `Linux 7.4-rc2`）  
+> **安全红线**：截至 Stage 4b 验收及整个 Stage 5 开发周期，全部实机验证均仅采用 `fastboot boot` 纯内存启动且保持 `ufs@1d84000` 为 `disabled`（仅 Stage 2a 经独立只读诊断 DTS 探盘一次），**零分区写入、零改写 A/B 槽、`dtbo` 或 `vbmeta`**；持久化双系统落盘统一安排在 Stage 6 完整备份后执行。
 
----
+### 工程文档导航目录
 
-## 1. 当前工程进度总览
-
-| 阶段 | 状态 | 说明与文档 |
+| 文档 | 覆盖范围与定位 | 当前状态 |
 |---|---|---|
-| **Stage 0** | ✅ 已完成 | 构建环境、原厂 DTB/DTBO 解包与 Gunyah 安全隔离脚本 `prepare-boot-dtb-yupei.py` 就绪 |
-| **Stage 1** | ✅ 已实机验收 | 纯 RAM 启动 Linux 7.4-rc2，GCC/TCSRCC/TLMM/RPMh/USB2 NCM/`simpledrm` 通路跑通（commit `2e1606a92`，详见 [stage1-bringup-spec.md](stage1-bringup-spec.md)） |
-| **Stage 2a** | ✅ 已实机验收 | `icc-sm8735`、`pmxr2230`、SMMU/ITS、UFS 4.0 MCQ（只读）、QUPv3、双 KTZ8866 背光、NT36532E 触控、WN8030 键盘、物理按键（commit `7b9863977`） |
-| **Stage 3a** | ✅ 已实机验收 | `dispcc-sm8735` + DPU 12.3 + 4nm 双 DSI PHY v5.2（修复主从 PLL 镜像与 `CMN_CTRL_5=0x07`）+ 3200×2136 144 Hz 原生显示（commit `e11cd4705`） |
-| **Stage 3b** | ✅ 内核侧已实机验收 | ADSP + `qcom_pd_mapper` + `pmic_glink`/UCSI/正反插（`GPIO122`）+ `fsa4480` + 4nm QMP v6 USB3/DP PHY + `xiaomi_qbg` 电量/USB 遥测 + FastRPC（详见 [stage3b-adsp-power-sensors-spec.md](stage3b-adsp-power-sensors-spec.md)） |
-| **Stage 4** | 🚧 离线设计完成 | Adreno 825 GPU（`gpucc-sm8735` + `drm/msm` + Mesa 26.2+/26.3）与 Iris VPU 3.3 视频编解码（详见 [stage4-gpu-video-spec.md](stage4-gpu-video-spec.md)） |
-| **Stage 5** | ⏳ 待开展 | 集成式 WCN7750 Wi-Fi/BT、4 × SIA9187 扬声器功放、TI `bq25960` 45W 快充与深度待机 |
-| **Stage 6** | ⏳ 待开展 | 摄像头、红外发射、手写笔无线充、Ubuntu 26.04 双系统安装链与生态完善 |
+| [yupei-hardware-baseline.md](yupei-hardware-baseline.md) | 硬件基线总表、Pad 8 vs 8 Pro 差异对照、MMIO 地址速查、保留内存与 UFS 分区契约 | ✅ 已核验同步 |
+| [stage1-bringup-spec.md](stage1-bringup-spec.md) | Stage 1 最小主线内核点亮（GCC/TCSRCC/TLMM/RPMh/USB2 NCM/`simpledrm`）与首启验收 | ✅ 已实机验收 |
+| [stage2-3a-peripherals-display-spec.md](stage2-3a-peripherals-display-spec.md) | Stage 2a/2b 外设、UFS 只读诊断、纯 RAM Ubuntu 26.04 桌面（SVE 排障）+ Stage 3a 原生双 DSI 144 Hz 显示 | ✅ 已实机验收 |
+| [stage3b-adsp-power-sensors-spec.md](stage3b-adsp-power-sensors-spec.md) | Stage 3b ADSP、PMIC GLINK/UCSI、4nm QMP v6 USB3/DP PHY、`xiaomi_qbg` 单电芯遥测与 FastRPC | ✅ 内核已验收 |
+| [stage4-gpu-video-spec.md](stage4-gpu-video-spec.md) | Stage 4a Adreno 825 GPU / GMU 修复 / Iris VPU 3.3 + Stage 4b Mesa 26.2.6 与 144 Hz 硬件桌面 | ✅ 已实机验收 |
+| [stage5-connectivity-audio-power-spec.md](stage5-connectivity-audio-power-spec.md) | Stage 5a 蓝牙与 WPSS/Wi-Fi、5b AudioReach/DMIC/4× SIA9187、5c `bq25960` 45W 快充与 `s2idle` | 🔄 调研完成待实施 |
 
 ---
 
-## 2. 上游支持现状与风险评估
+### 当前工程进度总览
 
-| 模块 | 上游 Linux / Mesa 现状 | 公开参考源码 | 风险等级与策略 |
+| 阶段 | 状态 | 分支 / Commit | 实机验收摘要与文档 |
 |---|---|---|---|
-| **SM8735 (`Tuna`) SoC 基础层**（`sm8735.dtsi`、`gcc`/`pinctrl`/`tcsrcc`/`icc`） | ❌ 尚未合入 `torvalds/linux` 主线 | `LineageOS/android_kernel_qcom_sm8750`（`sun` 树）与 `MiCode/Xiaomi_Kernel_OpenSource`（`yupei-w-oss`）均公开了 GPL 源码，含 `tuna` 全套时钟/引脚/总线驱动 | 🟡 **可控**：以 `yzddmr6/linux-sm8750`（Linux 7.4-rc2）为基线，按主线风格移植（已完成） |
-| **PMIC 与 eUSB2 Repeater**（`pmk8550`/`pm8550vs`/`pm8550ve`/`pm7550ba`） | ✅ 主线已具备同代驱动（`spmi-pmic-arb`、`qcom-pmic-eusb2-repeater`、`pmk8350-rtc`、`pm8998-pon` 等） | `yupei` 原厂 DTB/DTBO + `sm8750` 主线 DTSI | 🟢 **低风险**（已完成） |
-| **显示（`simpledrm` → 原生 DSI）** | ✅ 可复用 8 Pro 的 `NT36532` 面板驱动与 DSC 补丁，补齐 `dispcc-sm8735` 与 DPU 参数 | `linux-sm8750` + `dispcc-tuna.c` | 🟢 **低/中风险**（Stage 3a 已验收） |
-| **GPU（Adreno 825 / `gen8-6-0` / `0x44030000`）** | ⚠️ 内核 7.4-rc2 `a8xx_catalog.c` 尚未收录 `0x44030000`；上游 Mesa `main`（26.3-devel）已正式合入 Adreno 825 支持 | `gpucc-tuna.c` + `linux-sm8750` Adreno 830 补丁 + Mesa `main` | 🟠 **中高风险**：前期以 `simpledrm`/`llvmpipe` 解耦，Stage 4 集中攻关 |
-| **Wi-Fi（集成式 WCN7750 + WPSS）** | ❌ **主要难点**：走集成 WPSS + AHB/SNOC（无 PCIe），上游 `ath12k` 支持尚不成熟 | 主线 `ath11k`（WCN6750 WPSS）参考 + `ath12k` + `NON-HLOS.bin` 固件 | 🔴 **高风险**：开发期使用 USB NCM 联网，留待 Stage 5 独立攻坚 |
-| **蓝牙（WCN7750-BT / `ornbtfw10`）** | 🟡 主线 `btqca`/`hci_qca` 已逐步合入 `ornbtfw` 系列标识，需验证 UART/供电/固件握手 | `BTFM.bin` + DTBO `fragment@77` | 🟡 **中等风险** |
-| **触控 + 笔（NT36532E）& 键盘（WN8030）** | ✅ 8 Pro 已成熟验证（`nt36532e-thp` + `piano-thp-live` + `hid-nanosic` + 键盘 TEE 认证） | 直接复用 `xiaomipad-8pro-mainline` | 🟢 **低风险**（已完成基础驱动验证） |
-| **扬声器功放（4 × SIA9187）** | ❌ 无主线驱动（聚芯微电子私有 Smart PA） | OEM GPL `sipa_driver` + 8 Pro AudioReach 拓扑与 UCM2 模板 | 🟠 **中高风险**：前期保持静音防烧喇叭，Stage 5 移植精简 I2C 驱动 |
-| **电池与快充（`xiaomi_qbg` + TI `bq25960`）** | ✅ 电量/USB 遥测已通过独立驱动 `xiaomi_qbg` 跑通；电荷泵 `ti,bq25960` 已有主线驱动 `bq25980_charger.c`（`CONFIG_CHARGER_BQ25980`） | 本项目 `xiaomi_qbg.c` + 主线内核自带驱动 | 🟢 基础遥测已完成 / 🟡 45W 快充策略待 Stage 5 |
+| **Stage 0** | ✅ 已完成 | — | WSL2 交叉编译工具链、原厂 `TunaP` DTB / `OS4.0.12.0` DTBO 解包与 Gunyah 隔离脚本 `work/tools/prepare-boot-dtb-yupei.py` 就绪 |
+| **Stage 1** | ✅ 已实机验收 | `yupei/stage1` (`2e1606a92`) | 纯 RAM 点亮 Linux 7.4-rc2：GCC/TCSRCC/TLMM/RPMh/USB2 NCM/`simpledrm` + `ramoops` 通路跑通（[stage1-bringup-spec.md](stage1-bringup-spec.md)） |
+| **Stage 2a** | ✅ 已实机验收 | `yupei/stage2` (`7b9863977`) | `icc-sm8735`、`pmxr2230`、SMMU/ITS、海力士 UFS 4.0 MCQ（专用 DTS 只读探盘通过）、QUPv3 Wrapper 1、双 KTZ8866 背光、NT36532E 触控、WN8030 键盘、物理按键/霍尔开关（[stage2-3a-peripherals-display-spec.md](stage2-3a-peripherals-display-spec.md)） |
+| **Stage 2b** | ✅ 已实机验收 | 同 `yupei/stage2` + RAM Overlay | 纯 RAM 验证 NT36532E THP 固件与 WN8030 HID 键盘/触控板，并首次以纯 RAM HTTP 拉起 Ubuntu 26.04 GNOME 桌面；定位并绕过 SM8735P 无 SVE/SVE2 引发的 LLVM `SIGILL`（`libyupei-llvm-generic.so`）（[stage2-3a-peripherals-display-spec.md](stage2-3a-peripherals-display-spec.md)） |
+| **Stage 3a** | ✅ 已实机验收 | `yupei/stage3` (`e11cd4705`) | `dispcc-sm8735` + DPU 12.3（`0xc0030000`）+ 4nm 双 DSI PHY v5.2（修复 `restore_slave_pll` 镜像从 PLL 与 `CMN_CTRL_5=0x07`）+ CSOT 3200×2136 @ 90/120/144 Hz 原生显示（[stage2-3a-peripherals-display-spec.md](stage2-3a-peripherals-display-spec.md)） |
+| **Stage 3b** | ✅ 内核已验收 | `yupei/stage3` (`4f14e7b2a`) | ADSP + `qcom_pd_mapper` + `pmic_glink`/UCSI/正反插（`GPIO122`）+ `fsa4480` + 4nm QMP v6 USB3/DP PHY + `xiaomi_qbg` 单电芯双 Owner（`0x8009`+`0x800a`）电量/USB 遥测 + FastRPC `/dev/fastrpc-adsp-secure`（[stage3b-adsp-power-sensors-spec.md](stage3b-adsp-power-sensors-spec.md)） |
+| **Stage 4a** | ✅ 内核已验收 | `yupei/stage4` (`b8d26f2d1`) | Adreno 825 GPU（`gpucc-sm8735` + `gxclkctl` + `a8xx_catalog` + 根治空 `gmxc.lvl`/GMU 投票表等 3 处缺陷，3 轮休眠唤醒 + `CP_NOP` + 11 档 DVFS 零报错）与 Iris VPU 3.3 2-pipe 硬编解码（`videocc-sm8735` + `/dev/video0..1`）（[stage4-gpu-video-spec.md](stage4-gpu-video-spec.md)） |
+| **Stage 4b** | ✅ 已实机验收 | 同 `yupei/stage4` + Mesa 26.2.6 | 无 LLVM 交叉构建 Mesa 26.2.6 + `yupei-adreno825.patch`；实机通过 GLES 3.2（`egl-smoke` + 4000 上下文压测）、Vulkan 1.4.354 Turnip（`vk-smoke`）、144 Hz 原生 GNOME Wayland 硬件合成（零 `libLLVM`）、GStreamer 6 路 V4L2 硬编解码枚举；定位并修复 `/tmp/.X11-unix` 属主坑（[stage4-gpu-video-spec.md](stage4-gpu-video-spec.md)） |
+| **Stage 5** | 🔄 调研完成待编码 | 待切出 `yupei/stage5` | 5a WCN7750-BT 蓝牙与 WPSS 探活 → 5b AudioReach + DMIC（`gpio152`）+ 4× SIA9187（`PRIMARY_TDM_RX_0`）→ 5c `s2idle` 休眠 + 可选 80% 保护 + `bq25960` 45W 快充 → 5a+ 集成式 WCN7750 Wi-Fi 专项（[stage5-connectivity-audio-power-spec.md](stage5-connectivity-audio-power-spec.md)） |
+| **Stage 6** | ⏳ 待规划实施 | — | 持久化双系统落盘（A 槽三镜像组 + 分区备份）、SSC 传感器用户态、摄像头（OV13B10/OV08D10）、红外/笔充、GunyahVM / Waydroid 与发布工具链 |
 
 ---
 
-## 3. 开发环境与仓库职责划分
+## 一、上游主线支持现状与核心风险评估（Stage 4b 验收后实况）
 
-内核编译与镜像构建推荐在 **Linux x86_64** 环境中进行（Windows 主机可使用 **WSL2 Ubuntu 24.04 / 26.04**，内核源码务必放在 ext4 文件系统内以避免 NTFS 性能与大小写问题，建议预留 60–80 GB 空间）。
-
-仓库与本地工作区职责边界如下：
-- **文档与集成仓**：维护 `docs/` 工程基线与规范、`tools/` 打包脚本、`initramfs/`、`device/`、`packaging/` 与固件锁文件（不含任何序列号、MAC、标定或私有二进制）。
-- **独立内核仓**：基于 `yzddmr6/linux-sm8750` 分支开发，承载 `sm8735` SoC 驱动、DTSI、`sm8735-xiaomi-yupei.dts` 与配置片段。
-- **本地私有备份目录（严格置于仓库之外）**：存放本机完整分区备份、A 槽原厂三镜像组、`boot-profile.json`、`boot-signing.pem`、触控标定、`persist` 传感器注册表以及 MAC/BT 地址。
+| 模块 | 上游 Linux 7.4-rc2 / Mesa 实况 | 当前状态与风险评估 |
+|---|---|---|
+| **SM8735P SoC 基础层**（`gcc`/`tcsrcc`/`pinctrl`/`rpmh`/`icc`/`pmxr2230`/UFS） | 上游尚未合入；基于 `LineageOS/android_kernel_qcom_sm8750` `tuna` GPL 源按主线风格独立移植 | ✅ **已攻克（Stage 1–2a 实机通过）** |
+| **原生双 DSI DSC 显示（4nm PHY v5.2 + DPU 12.3 + CSOT 144 Hz）** | 主线 `dsi_phy_7nm.c` 漏放 4nm v5.2 从 PLL 镜像与 `CMN_CTRL_5=0x07`；已合入修复与 `dispcc-sm8735` / `dpu_12_3_sm8735.h` | ✅ **已攻克（Stage 3a / 4b 144 Hz 实机通过）** |
+| **触控 + 手写笔（NT36532E）& 磁吸键盘（WN8030）& 双 KTZ8866 背光** | 复用 8 Pro 驱动框架，换用 `yupei` 固件、引脚与本机标定 | ✅ **已攻克（Stage 2a–4b 实机通过）** |
+| **ADSP + USB-C（4nm QMP v6 + `GPIO122` + `fsa4480`）+ 单电芯电池遥测** | `yupei` ADSP 不响应通用 `qcom_battmgr`；已落位独立只读驱动 `xiaomi_qbg.c`（双 Owner `0x8009`+`0x800a`）与 `sm8650_usb3dpphy_cfg` | ✅ **内核已攻克（Stage 3b 实机通过）**；SSC 传感器用户态待 Stage 6 打包 |
+| **Adreno 825 GPU & Iris VPU 3.3 硬编解码** | 7.4-rc2 缺 `0x44030000` 目录项且 `a6xx_gmu.c` 未判空 `gmxc.lvl`；Mesa 26.2.6 未收录 A825；已补全内核 3 处 GMU 修复、Iris 2-pipe 支持及 Mesa `yupei-adreno825.patch` | ✅ **已攻克（Stage 4a/4b 实机零报错通过）** |
+| **蓝牙（WCN7750-BT / `ornbtfw10`）** | 7.4-rc2 `btqca`/`hci_qca` 尚无 `QCA_WCN7750` 枚举与匹配项，但协议栈与 WCN6750/7850 高度同源 | 🟡 **低-中风险**：需约 80–120 行内核补丁 + `qupv3_2`/`uart14`/`pm8550vs@6` DTS，Stage 5a 优先落地 |
+| **Wi-Fi（集成式 WCN7750 + WPSS + ICNSS2 Hybrid-Bus）** | **当前最大硬骨头**：WPSS remoteproc 仅需 1 行匹配，但截至 7.4-rc2 上游 `ath12k` 仅支持 PCIe 与 IPQ 路由器 AHB，**尚无移动端 ICNSS2 + WPSS Hybrid-Bus 支持** | 🔴 **高风险**：Stage 5a 先落 WPSS `running` 与 QRTR/QMI 探活，独立拆为 Stage 5a+ 攻坚，不阻塞 5b/5c |
+| **音频（ADSP AudioReach + DMIC + 4 × SIA9187 功放）** | 无外置 Codec；DMIC 需 AP `gpio152` 使能；4× SIA9187 挂 **`PRIMARY_TDM_RX_0`** 且无主线驱动，参数全部由 `sipa.bin` 控制 | 🟠 **中高风险**：分三步（先纯 DMIC 录音 → 离线解包 `sipa.bin` + 静音 ID 探针 → 精简 `snd-soc-sia91xx.c` 双层硬件限幅发声）防爆音烧喇叭 |
+| **TI `bq25960` 45W 快充与 `s2idle` 深度休眠** | **纠偏**：主线 `bq25980_charger.c` 并非开箱即用，存在 4 处缺陷（含 `busocp` 下限误写致 probe `-EINVAL`、多余双电池注册等），且 `11-003f` 为辅助占位页严禁盲写；`s2idle` 需补 `cluster_pd` 并绑定 `apps_rsc` | 🟡 **中等风险**：Stage 5c 先跑通 `s2idle` 唤醒，再在 `xiaomi_qbg.c` 加白名单写接口实现“默认 100% 充满 + 可选 80% 电池保护”与 `bq25960` 阶梯提速 |
+| **摄像头（OV13B10 + CN3927V / OV08D10）与红外/笔充** | 需独立移植 `camcc-sm8735` 与对应传感器驱动 | 🟡 **低优先级**：归入 Stage 6 |
 
 ---
 
-## 4. 分阶段移植路线图（Stage 0 → Stage 6）
+## 二、主机开发环境与目录规划
 
-### Stage 0：离线工程准备与基线搭建（✅ 已完成）
-1. 在 Linux / WSL2 主机配齐交叉编译器（`gcc-aarch64-linux-gnu`、`g++-13-aarch64-linux-gnu`）、`dtc`（`fdtget`/`fdtput`）、`python3-libfdt`、AOSP `mkbootimg`、`avbtool.py`、`ufdt_apply_overlay` 与静态 BusyBox ARM64。
-2. 拉取主线开发基线 `yzddmr6/linux-sm8750`（Linux `7.4-rc2`）与 GPL 寄存器参考源 `LineageOS/android_kernel_qcom_sm8750`。
-3. 解包原厂 `vendor_boot.img` 与 `dtbo.img`，适配 `prepare-boot-dtb-yupei.py`（`xiaomi,yupei` / `xiaomi,miboard-id = <0xa 0x0>`），在主机离线通过 `ufdt_apply_overlay` 零污染校验。
+沿用 8 Pro 项目的解耦实践：内核与 Mesa 交叉编译均在 **WSL2 Ubuntu（ext4 文件系统 `~/yupei-work/`）** 完成，工程文档、离线工具与各阶段验收产物（补丁、日志、RAM 镜像）归档至 Windows 工作区 `e:\xiaomi-pad8-linux\`：
 
-### Stage 1：首次点亮主线 Linux（✅ 已实机验收）
-不挂载 UFS、不刷写分区，通过 `fastboot boot boot-ram-diag.img` 在纯内存中启动最小内核：
-- 移植 `gcc-sm8735.c`、`pinctrl-sm8735.c` 并扩展 `clk-rpmh.c` / `rpmhpd.c`；
-- 编写最小版 `sm8735.dtsi` 与 `sm8735-xiaomi-yupei.dts`，配置 `reserved-memory`、`ramoops@a3500000`、`simple-framebuffer@fc800000` 及 USB 2.0 外设模式（`dr_mode = "peripheral"`、`maximum-speed = "high-speed"`）；
-- 复用带 180 秒看门狗的 RAM 诊断 initramfs，通过 USB NCM 网卡登录 `telnet 192.168.88.2 2323` 获取完整 `dmesg` 与 `/dev/fb0`。
+- `e:\xiaomi-pad8-linux\docs\`：全阶段工程基线、技术规格与排障记录（**严格脱敏，零隐私信息**）。
+- `e:\xiaomi-pad8-linux\work\stage*-out\`：各阶段可复现补丁（`yupei-stage*.patch`、`yupei-adreno825.patch`）、交叉构建脚本与实机验收日志。
+- `e:\xiaomi-pad8-linux\work\private-firmware\`（**严格不入库**）：从本机与原厂包只读提取的 ADSP/GPU/VPU/触控/键盘/蓝牙/WPSS/传感器私有固件与本机标定文件。
+- `~/yupei-work/linux-yupei`：基于 `yzddmr6/linux-sm8750`（Linux `7.4-rc2`，commit `e87020348`）按阶段维护的清洁提交树（`yupei/stage1` → `yupei/stage2` → `yupei/stage3` → `yupei/stage4`）。
 
-### Stage 2：UFS 验证、基础输入外设与双系统准备（Stage 2a ✅ 已验收 / 双系统集成待开展）
-1. **SoC 与基础外设（Stage 2a 已完成）**：
-   - 补齐 `tcsrcc-sm8735.c`、`icc-sm8735`、`apps_smmu@15000000`、`ufshc@1d84000`（纯 RAM 下只读验证）；
-   - 启用 `qupv3_1` / `qupv3_2`，打通双 KTZ8866 背光（`a88000` / `a98000` `@0x11`）、Novatek NT36532E 触控（`a90000.spi`）、Nanosic WN8030 磁吸键盘（`a94000.i2c` `@0x4c`）及 PMK8550 物理按键（`pon` + `gpio-keys`）。
-2. **Ubuntu 26.04 双系统安装（后续集成）**：
-   - 适配 `build-persistent-boot.py`、`piano-boot-switch`、`piano-switch.py`、KernelSU 切换模块及维护 RAM 镜像（LUN4：`boot_a`=96M、`init_boot_a`=8M、`vendor_boot_a`=96M）；
-   - 使用 `build-rootfs-image.py` 构建 `yupei` Ubuntu 26.04 ARM64 `root.sparse.img`；
-   - **上机安装铁律**：完整备份所有非 `userdata` 分区与每个 LUN 的原始 GPT 并校验 SHA-256，先通过 v2 `boot-ram-check.img` 试启动新根分区，确认无误后再写入 A 槽三镜像组。
+---
 
-### Stage 3：原生 DSI 显示、ADSP、电源遥测与 USB-C（✅ 内核已实机验收）
-1. **原生双 DSI DSC 显示（Stage 3a 已验收）**：
-   - 移植 `dispcc-sm8735.c`，适配 DPU 12.3 与 4nm 双 DSI PHY v5.2；
-   - 基于 DTBO `fragment@124` 完成华星 CSOT `p82_42_02_0a` 3200×2136 90/120/144 Hz 原生点亮。
-2. **ADSP、USB-C 与电池遥测（Stage 3b 内核已验收）**：
-   - 启用 `remoteproc-adsp` 与 `qcom_pd_mapper`（加载从 `NON-HLOS.bin` 提取的 `adsp.mdt` / `adsp.b*`）；
-   - 接入 `xiaomi_qbg`（双 Owner `0x8009`/`0x800a`）+ `ucsi_glink` + `fsa4480`（`a8c000.i2c@42`）+ 4nm QMP v6 USB3/DP PHY（`88e8000`）+ `GPIO122` 正反插检测；
-   - 完成 FastRPC `/dev/fastrpc-adsp-secure` 与 6 路 SMMU `compute-cb`，待 Ubuntu rootfs 阶段接入 `hexagonrpcd` + `libssc` + `iio-sensor-proxy` 实现自动旋转与光感调光。
+## 三、分阶段移植路线图与已落地架构（Stage 0 → Stage 6）
 
-### Stage 4：Adreno 825 GPU 硬件加速与 Iris 视频硬解（🚧 离线设计完成）
-1. 移植 `gpucc-sm8735.c` 并复用 `gxclkctl-kaanapali.c` 匹配 `qcom,sm8735-gxclkctl`。
-2. 在 `drm/msm` 中新增 Adreno 825（`0x44030000`、`gen80600_gmu.bin`、`gen80000_{sqe,aqe,zap}`、264–1150 MHz OPP 频表）。
-3. 整合 Mesa 26.2.6 + 上游 Adreno 825 补丁（或追踪 Mesa 26.3），沿用宿主同名 `.deb` 方案接入系统库。
-4. 移植 `videocc-sm8735.c` 并为 `qcom-iris` 新增 VPU 3.3（2-pipe）平台数据。
+### Stage 0：离线工程准备与 DTBO 隔离验证（✅ 已完成）
+- 配齐 WSL2 ARM64 交叉编译链、`dtc`、`python3-libfdt`、AOSP `mkbootimg`、`ufdt_apply_overlay` 与 BusyBox ARM64 静态二进制。
+- 从原厂 `vendor_boot.img` 解出 `TunaP`（`0x2b6`）Base DTB，从 `OS4.0.12.0` 与历史 `20261030` 分别解出 DTBO 并建立对照清单。
+- 落地 [work/tools/prepare-boot-dtb-yupei.py](../work/tools/prepare-boot-dtb-yupei.py)，完成离线 DTBO 隔离与 `arch_timer` 导出校验。
 
-### Stage 5：无线、四扬声器与 45W 快充（⏳ 待开展）
-1. **WCN7750 无线与蓝牙**：
-   - 优先打通 `bt_tuna`（`hci_qca` + `BTFM.bin` 内 `ornbtfw10.tlv` / `ornnv10.bin`）；
-   - 评估并移植 `remoteproc-wpss` + `ath12k` 对集成式 WCN7750（`wpss.mdt` / `bd_p82.elf`）的支持。
-2. **音频（4 × SIA9187 功放 + DMIC 录音）**：
-   - 复用 8 Pro 的 AudioReach VA DMIC 拓扑打通内置麦克风；
-   - 基于 OEM GPL `sipa_driver` 编写精简主线风格 `snd-soc-sia91xx` 驱动（加载 `sipa.bin`，默认严格限制安全最大增益防烧喇叭），并编写 `Xiaomi-Pad-8.m4` 音频拓扑与 ALSA UCM2。
-3. **45W 快充与待机**：
-   - 启用主线 `CONFIG_CHARGER_BQ25980`（`ti,bq25960@65`）并适配限流策略与 80% 充电保护；
-   - 调优 `suspend-to-idle` 深度休眠（CX 掉电与电源键/键盘/开盖唤醒）。
+### Stage 1：首次点亮主线 Linux（✅ 已实机验收，`yupei/stage1` @ `2e1606a92`）
+- 新增 `gcc-sm8735.c`、`tcsrcc-sm8735.c`、`pinctrl-sm8735.c`、`clk-rpmh` / `rpmhpd` 适配及最小版 `sm8735.dtsi` / `sm8735-xiaomi-yupei.dts`。
+- 以 `fastboot boot` 纯 RAM 启动 `boot-yupei-ram-os4.0.12.0.img`，锁定实机 A 槽匹配 `OS4.0.12.0`（145 fixups）DTBO，成功通过 USB 2.0 NCM `telnet 192.168.88.2 2323` 获取 root shell，`simpledrmdrmfb`（3200×2136）与 `ramoops@a3500000` 均正常。详见 [stage1-bringup-spec.md](stage1-bringup-spec.md)。
 
-### Stage 6：外设与生态完善（⏳ 待开展）
-- 摄像头（`camcc-sm8735` + OV13B10 / `CN3927V` / OV08D10 + `camerad`）
-- 手写笔无线充电（`sc96231@880000`）
-- GunyahVM 虚拟化与 Waydroid 硬件加速
-- 发布流水线、自检工具 `yupei-check` 与本地签名 APT 源
+### Stage 2（2a + 2b）：核心外设、UFS 只读探盘与纯 RAM Ubuntu 26.04 首启（✅ 已实机验收，`yupei/stage2` @ `7b9863977`）
+> **策略演进说明**：为坚持“功能成熟前零触碰 UFS”的安全原则，Stage 2 改为**全程纯 RAM 推进**，将持久化分区拆分与 A 槽刷写推迟至 Stage 6。
+- **Stage 2a（内核外设与只读探盘）**：新增 `icc-sm8735.c`、`pmxr2230` RPMh 稳压器、`apps_smmu` / GIC ITS、`qupv3_1`（双 KTZ8866 背光、NT36532E SPI 触控、WN8030 I2C 键盘）与 `gpio-keys`；通过独立诊断 DTS `sm8735-xiaomi-yupei-ufs-ro-diag.dts` 只读验通海力士 UFS 4.0 MCQ（`HN8T171EJKX151`），主板级 DTS 继续保持 UFS 禁用。
+- **Stage 2b（外设固件与纯 RAM GNOME 桌面）**：实机验证 `novatek_nt36532_yupei_fw_csot.bin` + `yupei-thp-finger` 首帧 158 ms 与 WN8030 键盘/触控板（`15D9:00A3`）；经 USB NCM HTTP 纯 RAM 挂载 Ubuntu 26.04 LTS SquashFS 首进 GNOME 桌面；**攻克关键坑点**：SM8735P（`MIDR 0x410fd811`）在 Gunyah 下无 `sve`/`sve2` 导致 `llvmpipe` 触发 `SIGILL`，通过 `LD_PRELOAD` `libyupei-llvm-generic.so` 稳定绕过。详见 [stage2-3a-peripherals-display-spec.md](stage2-3a-peripherals-display-spec.md)。
+
+### Stage 3（3a + 3b）：原生 144 Hz 双 DSI 显示、ADSP、USB-C 与单电芯电池遥测（✅ 内核已实机验收，`yupei/stage3` @ `4f14e7b2a`）
+- **Stage 3a（`e11cd4705`）**：移植 `dispcc-sm8735.c`、DPU 12.3（`dpu_12_3_sm8735.h`）、`ubwc_config.c` 与 4nm DSI PHY v5.2（`dsi_phy_4nm_8735_cfgs`）；根治双 DSI 黑屏缺陷——在 `dsi_phy_7nm.c` 中放开 `restore_slave_pll` 条件使 4nm v5.2 执行从 PHY PLL 镜像与 `CMN_CTRL_5=0x07`；在 `panel-novatek-nt36532.c` 新增 `xiaomi,yupei-nt36532`（CSOT `rate_b2_first=true`），实机点亮 3200×2136 @ 90/120/144 Hz 原生 `msm-kmsdrmfb`。详见 [stage2-3a-peripherals-display-spec.md](stage2-3a-peripherals-display-spec.md)。
+- **Stage 3b（`4f14e7b2a`）**：跑通 `remoteproc_adsp`（`0x3000000`）、`ipcc@406000`、`qcom_pd_mapper`（实例 74）、`fsa4480@42`、**4nm QMP v6** USB3/DP PHY（`sm8650_usb3dpphy_cfg`，`0x3000`）与 `TLMM GPIO122` Type-C 正反插检测；实机证实 ADSP 不响应通用 `qcom_battmgr`，独立实现只读驱动 `xiaomi_qbg.c`（双 Owner `0x8009` QBG + `0x800a` MCA USB）完整接管单电芯 `P82_9200mah_45w` 与 USB 电源遥测；打通 FastRPC `/dev/fastrpc-adsp-secure` 及 6 路 SMMU `compute-cb@3..8`（0 Fault）。详见 [stage3b-adsp-power-sensors-spec.md](stage3b-adsp-power-sensors-spec.md)。
+
+### Stage 4（4a + 4b）：Adreno 825 GPU 硬件加速、Iris VPU 3.3 与 144 Hz 硬件桌面（✅ 已实机验收，`yupei/stage4` @ `b8d26f2d1`）
+- **Stage 4a（内核侧 `b8d26f2d1`）**：新增 `gpucc-sm8735.c`、`gxclkctl` 匹配、`videocc-sm8735.c`、Adreno 825（`0x44030000`，2 Slices / 4 CCU / `2432 KiB` GMEM / 11 档 `264–1150 MHz`）与 Iris VPU 3.3（2-pipe `vpu30_2v.mbn`）；**根治 SM8735P 二次唤醒超时死锁**——诊断出 `cmd-db` 中 `gmxc.lvl` 为 16 项全零占位表导致 `gx_arc_votes` 静默全零，在 `a6xx_gmu.c` 合入 3 处修复（判空回退 `mx.lvl`、检查 `pwrlevels_probe` 返回值、修正 `dep_votes` 高 18 位掩码 `0x3ffffU << 14`），实机通过 3 轮冷启/休眠/唤醒 + `CP_NOP` + DVFS 与 `/dev/video0..1` `STREAMON OK`。
+- **Stage 4b（用户态 Mesa 26.2.6）**：以 `-Dllvm=disabled` 交叉构建 Mesa 26.2.6 并合入回移补丁 `yupei-adreno825.patch`（含 `QCTDD10982019` 与 `a8xx_vpc_cache_med`），实机纯 RAM 验收通过 OpenGL ES 3.2（`egl-smoke` + 4000 上下文压测）、Vulkan 1.4.354 Turnip（`vk-smoke`）、144 Hz 原生 GNOME Wayland 硬件合成（零 `libLLVM` 映射）及 GStreamer 6 路 V4L2 硬编解码枚举；同步定位并固化 Ubuntu 26.04 首次向导 `/tmp/.X11-unix` 属主坑（`root:root 1777`）。详见 [stage4-gpu-video-spec.md](stage4-gpu-video-spec.md)。
+
+### Stage 5：三大硬件差异专项攻关（🔄 硬件调研完成，即将启动实施）
+详细寄存器、引脚、保护阈值与分步验收方案见 [stage5-connectivity-audio-power-spec.md](stage5-connectivity-audio-power-spec.md)：
+1. **Stage 5a（共享 `qupv3_2` 底座 + 蓝牙 + WPSS 探活）**：落位 `gpi_dma2`/`qupv3_2`/`pm8550vs@6`，补齐 `btqca`/`hci_qca` 对 `QCA_WCN7750`（`ornbtfw10`）支持，同步拉起 `remoteproc_wpss`（1 行匹配）并通过 QRTR/QMI 探活获取 WCN7750 实机 `DEVICE_INFO`。
+2. **Stage 5b（ADSP AudioReach + DMIC + 4 × SIA9187 功放）**：先跑通 3 对 LPI DMIC（含 AP `tlmm gpio152` 使能）纯录音，再离线解包 `sipa.bin` 并静音核验 4 颗 SIA9187 ID，最后合入带四重防爆音/防烧喇叭硬限幅的 `snd-soc-sia91xx.c`（`PRIMARY_TDM_RX_0`）与 `Xiaomi-Pad-8.m4` 拓扑 / UCM2。
+3. **Stage 5c（`s2idle` 休眠 + 45W 快充 + 可选 80% 电池保护）**：补齐 `cpus/idle-states`、`domain-idle-states`、`cluster_pd` 与 `apps_rsc` 电源域及物理唤醒源（含霍尔 `GPIO134` `EV_ACT_DEASSERTED`）；在 `xiaomi_qbg.c` 实现“默认 100% 充满 + 可选 80% 电池保护”白名单写接口；修补主线 `bq25980_charger.c` 4 处缺陷后对 `bq25960@65` 执行 `20W → 30W → 45W` 阶梯实测（严禁盲写 `0x3f`）。
+4. **Stage 5a+（集成式 WCN7750 Wi-Fi 专项）**：在不阻塞 5b/5c 的前提下，基于 5a 实机 QMI 情报专项推进 `ath12k` Hybrid-Bus 驱动。
+
+### Stage 6：双系统持久化落盘与进阶生态完善（⏳ 待规划实施）
+- 完整备份全部非 `userdata` 分区与各 LUN 原始 GPT 并校验 SHA-256；适配 8 Pro 的 A 槽 v4 三镜像组与双系统切换体系，落盘 Ubuntu 26.04 ARM64（固化 `/etc/tmpfiles.d/x11-yupei.conf`、Mesa 26.2.6 宿主同名 `.deb`、NT36532E 触控/手写笔与 WN8030 键盘认证、SSC 传感器 `hexagonrpcd`/`libssc`/`iio-sensor-proxy`）。
+- 补齐摄像头（`camcc-sm8735` + OV13B10/CN3927V/OV08D10）、红外发射（`ir-spi@888000`）、手写笔无线充（`sc96231@880000`）、GunyahVM / Waydroid 与自检/发布工具链。
+
+---
+
+## 四、当前已验证基线、核心工程经验沉淀与下一阶段入口
+
+### 4.1 关键工程经验沉淀（防踩坑速查）
+1. **绝不套用 8 Pro（`piano` / SM8750P）参数**：SM8735P 在 4nm 工艺 IP 上与 SM8650 更接近——DSI PHY 为 4nm v5.2、USB3/DP PHY 为 4nm QMP v6（`0x3000`）、GPU/VPU 时钟为 `LUCID_OLE`、VPU 为 2-pipe 3.3、ADSP 基址为 `0x3000000`、IPCC 为 `0x406000`、`adreno_smmu` 中断普遍偏移 `-1`，任何外设接入都必须以 `tunap-base-0x2b6.dts` 与 `yupei-dtbo-os4.0.12.0.dts` 为唯一硬件真值源。
+2. **SM8735P `cmd-db` 占位表陷阱**：AOP `cmd-db` 中的 `gmxc.lvl` 是 16 项全零占位，代码必须校验非零 ARC 长度而非仅判存在，避免产生静默全零电压投票。
+3. **ARMv9.2 无 SVE/SVE2 陷阱**：SM8735P 在 Gunyah 下屏蔽了 SVE/SVE2，任何带 LLVM JIT 的用户态组件（如旧版 `llvmpipe`）可能按 `MIDR 0x410fd811` 误生成 SVE 指令而 `SIGILL`；本机 Mesa 26.2.6 已以 `-Dllvm=disabled` 构建彻底解耦，后续引入其他 JIT 运行时仍需留意。
+4. **纯 RAM 与持久化镜像的 `/tmp/.X11-unix` 属主坑**：所有 Ubuntu 26.04 根镜像与 RAM Overlay 必须通过 `/etc/tmpfiles.d/x11-yupei.conf` 预确保 `/tmp/.X11-unix` 为 `1777 root:root`，否则 `gnome-initial-setup`（UID `60578`）交接给新建用户时会因 XWayland 权限校验失败而退回空白向导会话。
+5. **纯 RAM 零写入纪律**：在 Stage 5 全部完成前，主板级 DTS `sm8735-xiaomi-yupei.dts` 始终保持 `&ufs_mem_hc` / `&ufs_mem_phy` 禁用，每次实机测试均确认 `UFS_DISABLED_CONFIRMED`。
+
+### 4.2 下一阶段（Stage 5）直接入口
+- 完整技术方案与分步验收标准已固化于 **[stage5-connectivity-audio-power-spec.md](stage5-connectivity-audio-power-spec.md)**。
+- 实施起点：基于当前干净的 `yupei/stage4`（commit `b8d26f2d1`）切出 `yupei/stage5` 分支，按 **5a（共享 `qupv3_2` + 蓝牙 `ornbtfw10` + WPSS 探活）→ 5b（DMIC + 4× SIA9187）→ 5c（`s2idle` + 可选 80% 电池保护 + `bq25960` 45W 快充）→ 5a+（集成 WCN7750 Wi-Fi）** 的顺序稳步推进。

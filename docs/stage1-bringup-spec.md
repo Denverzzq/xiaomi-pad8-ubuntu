@@ -1,56 +1,61 @@
-# Stage 1 ：最小主线内核纯 RAM 点亮
+# Stage 1 最小主线内核点亮技术规格与实机验收（纯 RAM 启动 + USB NCM Shell）
 
-> [!NOTE]
-> **阶段状态**：✅ 已实机验收 
-> **目标**：在不刷写任何分区、不挂载 UFS 的前提下，通过 `fastboot boot boot-ram-diag.img` 在内存中启动基于 `Linux 7.4-rc2` 的 `sm8735-xiaomi-yupei` 最小内核。
-
----
-
-## 1. 阶段验收目标
-
-1. **崩溃日志保底**：启用 `ramoops`（`0xa3500000`，4 MiB），即使早期启动崩溃，重启回原厂 Android 后仍可从 `/sys/fs/pstore` 读取完整内核日志。
-2. **基础画面输出**：启用 `simple-framebuffer`（`0xfc800000`，43 MiB，3200×2136）帧缓冲显示。
-3. **免拆机交互调试**：启用 USB 2.0 外设模式 NCM 网卡与 `telnet 192.168.88.2 2323` 无密码诊断 Shell，并配备 180 秒看门狗超时自动重启回原厂系统。
+> **文档状态**：✅ **已实机纯 RAM 验收通过**  
+> **对应分支与提交**：`yupei/stage1`（commit `2e1606a92`，基于 `Linux 7.4-rc2` 基线 `e87020348`）  
+> **归档产物**：补丁 `work/stage1-out/yupei-stage1-kernel.patch` · 诊断镜像 `work/stage1-out/boot-yupei-ram-os4.0.12.0.img` · 验收日志 `work/stage1-out/stage1-live-capture.txt`  
+> **关联文档**：[硬件基线总表](yupei-hardware-baseline.md) · [总移植规划](yupei-porting-plan.md) · [下一阶段：Stage 2/3a 规格](stage2-3a-peripherals-display-spec.md)
 
 ---
 
-## 2. 参考源码工作区结构
+## 1. 阶段目标与安全红线
 
-构建与源码目录建议置于 Linux / WSL2 的 ext4 文件系统（例如 `~/yupei-work/`）：
+在不刷写任何分区、不挂载 UFS 的前提下，通过 `fastboot boot` 在内存中启动第一颗基于 `Linux 7.4-rc2` 的 `sm8735-xiaomi-yupei` 最小主线内核，打通三条核心调试生命线：
+1. `ramoops`（`0xa3500000`，4 MiB）持久化崩溃日志；
+2. `simple-framebuffer`（`0xfc800000`，43 MiB，3200×2136）帧缓冲显示；
+3. USB 2.0 外设模式 NCM 网卡 + `telnet 192.168.88.2 2323` 诊断 Shell（内置 180 秒看门狗自动重启回原厂 Android）。
+
+---
+
+## 2. WSL2 参考源码工作目录
+
+均位于 WSL2 ext4 高速文件系统 `~/yupei-work/`：
 
 | 目录 | 来源与版本 | 用途 |
 |---|---|---|
-| `~/yupei-work/linux-yupei` | `yzddmr6/linux-sm8750` `main`（`e87020348141`，Linux `7.4-rc2`） | 开发基线内核，内置 `CONFIG_QCOM_ABL_ROOT_IDENTITY`、NT36532E THP、KTZ8866、WN8030、Gunyah 等 8 Pro 补丁 |
-| `~/yupei-work/ref-qcom-sm8750` | `LineageOS/android_kernel_qcom_sm8750`（`lineage-22.2`）稀疏检出 | SM8735（`Tuna`）GPL 寄存器真值源，含 `gcc-tuna.c`、`pinctrl-tuna.c`、`clk-rpmh.c`、`tcsrcc-tuna.c`、`dispcc-tuna.c`、`gpucc-tuna.c`、`interconnect/qcom/tuna.c`、`llcc-qcom.c` |
-| `~/yupei-work/ref-micode-yupei` | `MiCode/Xiaomi_Kernel_OpenSource`（`yupei-w-oss`）元数据仓 | `yupei` 专属外设参考（如后续 Stage 5 的 `sipa_driver`） |
+| `~/yupei-work/linux-yupei` | `yzddmr6/linux-sm8750` `main`（`e87020348`，Linux `7.4-rc2`） | 开发基线内核（内置 `CONFIG_QCOM_ABL_ROOT_IDENTITY`、NT36532E THP、KTZ8866、WN8030、Gunyah 等 8 Pro 基础设施补丁） |
+| `~/yupei-work/ref-qcom-sm8750` | `LineageOS/android_kernel_qcom_sm8750`（`lineage-22.2`）稀疏检出 | `SM8735 (Tuna)` GPL 寄存器真值源（`gcc-tuna.c`、`tcsrcc-tuna.c`、`pinctrl-tuna.c`、`clk-rpmh.c`、`dispcc-tuna.c`、`gpucc-tuna.c`、`interconnect/qcom/tuna.c` 等） |
+| `~/yupei-work/ref-micode-yupei` | `MiCode/Xiaomi_Kernel_OpenSource`（`yupei-w-oss`） | 小米 `yupei` 专属外设参考（如 Stage 5 的 `sia91xx` 音频驱动参考） |
 
 ---
 
-## 3. 内核改造清单（共 7 处）
+## 3. Stage 1 实际落地内核改动清单（commit `2e1606a92`，共 14 个文件）
 
-| 序号 | 目标文件（`linux-yupei` 内） | 参考来源 | 核心内容 |
+| 序号 | 目标文件（在 `linux-yupei` 内） | 参考来源 | 核心内容 |
 |---|---|---|---|
-| 1 | `include/dt-bindings/clock/qcom,sm8735-gcc.h` | `ref-qcom-sm8750/include/dt-bindings/clock/qcom,gcc-tuna.h` | SM8735 GCC 时钟、复位与 GDSC 编号定义 |
-| 2 | `drivers/clk/qcom/gcc-sm8735.c` + `Kconfig` / `Makefile` | `gcc-tuna.c`（3329 行）对照 `gcc-sm8750.c`（3258 行） | 主线风格 SM8735 全局时钟控制器（`qcom,sm8735-gcc`） |
-| 3 | `drivers/pinctrl/qcom/pinctrl-sm8735.c` + `Kconfig` / `Makefile` | `pinctrl-tuna.c`（2369 行，192 GPIO）对照 `pinctrl-sm8750.c` | 主线风格 SM8735 TLMM 引脚控制器（`qcom,sm8735-tlmm`） |
-| 4 | `drivers/clk/qcom/clk-rpmh.c` & `drivers/pmdomain/qcom/rpmhpd.c` | `ref-qcom-sm8750/drivers/clk/qcom/clk-rpmh.c`（`tuna_rpmh_clocks`） | 新增 `qcom,sm8735-rpmh-clk` 与 `qcom,sm8735-rpmhpd`（ARC 供电域：`cx`/`ebi`/`gfx`/`lcx`/`lmx`/`mmcx`/`mxc`/`mx`/`nsp`） |
-| 5 | `arch/arm64/boot/dts/qcom/sm8735.dtsi`（最小版） | `sm8750.dtsi` + `TunaP` Base DTB | 8 核 Kryo（`0x0`..`0x700`）+ PSCI、GIC-v3（`0x17100000`）、PDC（`0x0b220000`）、Timer、`reserved-memory`、`cmd-db`（`0x81c60000`）、`apps_rsc`（`0x17a00000`）、`gcc`（`0x100000`）、`tlmm`（`0xf000000`）、`spmi`（`0xc42d000`）、`ssusb@a600000` + `hsphy@88e3000` |
-| 6 | `arch/arm64/boot/dts/qcom/sm8735-xiaomi-yupei.dts`（最小版）+ `Makefile` | `sm8750-xiaomi-piano.dts` + `yupei` DTBO | 设置 `xiaomi,mainline-model = "Xiaomi Pad 8"` 与 `xiaomi,mainline-compatible = "xiaomi,yupei", "qcom,sm8735"`（复用 `CONFIG_QCOM_ABL_ROOT_IDENTITY`）；配置 `ramoops@a3500000`、`simple-framebuffer@fc800000`、`pm7550ba@7` `eusb2-repeater@fd00`、USB2 `dr_mode = "peripheral"` |
-| 7 | `arch/arm64/configs/yupei-diagnostic.config` | `piano-diagnostic.config` | 启用 `CONFIG_SM_GCC_8735=y`、`CONFIG_PINCTRL_SM8735=y`、`CONFIG_QCOM_ABL_ROOT_IDENTITY=y`、`CONFIG_DRM_SIMPLEDRM=y`、`CONFIG_PSTORE_RAM=y`、`CONFIG_USB_CONFIGFS_NCM=y` |
+| 1 | `include/dt-bindings/clock/qcom,sm8735-gcc.h` | `qcom,gcc-tuna.h` | SM8735 GCC 时钟、复位与 GDSC 绑定编号 |
+| 2 | `drivers/clk/qcom/gcc-sm8735.c` + `Kconfig`/`Makefile` | `gcc-tuna.c` 对照 `gcc-sm8750.c` | 主线风格 SM8735 全局时钟控制器（`qcom,sm8735-gcc`，3022 行） |
+| 3 | `drivers/clk/qcom/tcsrcc-sm8735.c` + `Kconfig`/`Makefile` | `tcsrcc-tuna.c` | SM8735 TCSR 参考时钟控制器（`qcom,sm8735-tcsr`，提前随 Stage 1 落地，为 USB/UFS/PHY 奠基） |
+| 4 | `drivers/pinctrl/qcom/pinctrl-sm8735.c` + `Kconfig.msm`/`Makefile` | `pinctrl-tuna.c`（192 GPIO）对照 `pinctrl-sm8750.c` | 主线风格 SM8735 TLMM 引脚控制器（`qcom,sm8735-tlmm`，2314 行） |
+| 5 | `drivers/clk/qcom/clk-rpmh.c` & `drivers/pmdomain/qcom/rpmhpd.c` | `tuna_rpmh_clocks` + `stage1-soc-map.json` | 新增 `qcom,sm8735-rpmh-clk` 与 `qcom,sm8735-rpmhpd`（ARC 供电域：`cx`/`ebi`/`gfx`/`lcx`/`lmx`/`mmcx`/`mxc`/`mx`/`nsp`） |
+| 6 | `arch/arm64/boot/dts/qcom/sm8735.dtsi`（最小版） | `sm8750.dtsi` + [stage1-soc-map.json](../work/stock-dt/stage1-soc-map.json) | 8 核 ARMv9.2 + PSCI、GICv3（`0x17100000`）、PDC（`0x0b220000`）、Timer、完整 `reserved-memory`、`cmd-db`（`0x81c60000`）、`apps_rsc`（`0x17a00000`）、`gcc`、`tcsrcc`、`tlmm`、`spmi`、`ssusb@a600000` + `hsphy@88e3000` |
+| 7 | `arch/arm64/boot/dts/qcom/sm8735-xiaomi-yupei.dts`（最小版）+ `Makefile` | `sm8750-xiaomi-piano.dts` + `yupei` DTBO | `xiaomi,mainline-model = "Xiaomi Pad 8"`、`xiaomi,mainline-compatible = "xiaomi,yupei", "qcom,sm8735"`、`ramoops@a3500000`、`simple-framebuffer@fc800000`、`pm7550ba@7` `eusb2-repeater@fd00`、USB2 `dr_mode = "peripheral"` |
+| 8 | `arch/arm64/configs/yupei-diagnostic.config` | `piano-diagnostic.config` | 开启 `CONFIG_SM_GCC_8735=y`、`CONFIG_SM_TCSRCC_8735=y`、`CONFIG_PINCTRL_SM8735=y`、`CONFIG_QCOM_ABL_ROOT_IDENTITY=y`、`CONFIG_DRM_SIMPLEDRM=y`、`CONFIG_PSTORE_RAM=y`、`CONFIG_USB_CONFIGFS_NCM=y` |
 
 ---
 
-## 4. 离线构建与启动校验流程
+## 4. 离线打包流水线与实机验收结论
 
-在进行真机 `fastboot boot` 之前，需在主机上完整通过以下离线校验：
+### 4.1 离线打包与隔离校验
+1. 交叉编译内核与板级 DTB：`make ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- Image qcom/sm8735-xiaomi-yupei.dtb`。
+2. DTBO 安全隔离校验：运行 [work/tools/prepare-boot-dtb-yupei.py](../work/tools/prepare-boot-dtb-yupei.py)，使用 `ufdt_apply_overlay` 对 `sm8735-xiaomi-yupei.dtb` + `tunap-base-0x2b6.dtb` + 原厂 DTBO 执行模拟合并，确认 **0 硬件节点污染** 且 `arch_timer` 导出正常。
+3. 打包 v2 纯 RAM 诊断镜像（体积 `38.08 MiB`，远小于 `96 MiB` `boot_a` 上限，复用 8 Pro [initramfs/init](../xiaomipad-8pro-mainline-main/initramfs/init)）。
 
-1. **安装构建工具**：准备交叉编译器、内核构建依赖、`dtc`、`python3-libfdt`，以及 AOSP `ufdt_apply_overlay`、`mkbootimg` 与静态 BusyBox ARM64 二进制。
-2. **编译内核与 DTB**：
-   执行 `make ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- Image qcom/sm8735-xiaomi-yupei.dtb`。
-3. **DTBO 隔离离线模拟**：
-   使用 `prepare-boot-dtb-yupei.py` 将 `sm8735-xiaomi-yupei.dtb`、`tunap-base-0x2b6.dtb` 与平板当前 A 槽实际的 `dtbo_a` 输入 `ufdt_apply_overlay` 进行模拟合并，确保通过 **0 硬件节点污染校验**。
-4. **打包纯 RAM 诊断镜像**：
-   复用 8 Pro 的诊断 initramfs 打包生成 v2 格式 `boot-ram-diag.img`（体积严格小于 96 MiB `boot_a` 分区限制，内置 180 秒自动重启看门狗）。
+### 4.2 实机验收汇总（`work/stage1-out/stage1-live-capture.txt`）
 
-> [!WARNING]
-> 上机测试前务必核对平板 A 槽当前 `dtbo_a` 的 SHA-256（区分 `OS4.0.12.0` 的 145 fixups 与其他版本的 146 fixups），确保打包所使用的 DTBO 与实机 100% 一致。
+| 验收项目 | 实机采集结果 | 状态 |
+|---|---|---|
+| **DTBO 版本锁定** | 实机 A 槽匹配 `OS4.0.12.0`（145 fixups，`yupei-boot-os4.0.12.0.dtb`），`fastboot boot boot-yupei-ram-os4.0.12.0.img` 一次点亮 | ✅ 通过 |
+| **内核与身份覆写** | `Linux 7.4.0-rc2-yupei-diag+ aarch64`；`/proc/device-tree/model = Xiaomi Pad 8`；`compatible = xiaomi,yupei qcom,sm8735` | ✅ 通过 |
+| **CPU 与内存** | 8 核全部上线（`MIDR 0x410fd811`），可用内存 `11118 MiB`（12 GiB 物理内存扣除保留区），保留内存布局与原厂一致 | ✅ 通过 |
+| **USB NCM 调试生命线** | `udc a600000.usb` 正常注册，宿主机识别 USB NCM 网卡，`telnet 192.168.88.2 2323` 稳定连通 | ✅ 通过 |
+| **帧缓冲与 `pstore`** | `/dev/fb0`（`simpledrmdrmfb`，`3200×2136`，32 bpp）、`/dev/dri/card0` 与 `/sys/fs/pstore` 均正常就绪 | ✅ 通过 |
