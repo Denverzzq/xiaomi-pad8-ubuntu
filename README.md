@@ -4,6 +4,12 @@
 
 主线 Linux 内核（**Linux 7.4-rc2**）与 **Ubuntu 26.04 LTS ARM64** 移植项目。
 
+> [!WARNING]
+> **安全声明与设备警示**
+> - 本项目仅适用于 **小米平板 8（`yupei` / SM8735P，`msm-id=0x2b6`，`miboard-id=0xa`）**，**严禁**与小米平板 8 Pro（`piano` / SM8750P）的镜像、内核或 DTB 混用。
+> - 目前 **Stage 1–5** 的全部实机验证均通过 **`fastboot boot` 纯内存（RAM）启动**完成（`ufs@1d84000` 默认禁用），**不写入 UFS、不修改分区表、不触碰 `dtbo` / `vbmeta` / A/B 槽位**。
+> - 本仓库**目前不包含**任何私有固件、原厂分区转储、设备标定数据（如传感器 `persist` registry）或个人隐私信息。
+
 > [!IMPORTANT]
 > - 测试机型：Xiaomi Pad 8 12+256G，HyperOS 4.0.12.0。
 > - 解锁 BL 及 Root 请自行解决。
@@ -12,11 +18,7 @@
 > [!TIP]
 > `docs/` 下的工程规格文档主要面向 AI 协作上下文，不适合作为上手教程阅读；后续会单独撰写面向用户的安装与使用文档。
 
-> [!WARNING]
-> **安全声明与设备警示**
-> - 本项目仅适用于 **小米平板 8（`yupei` / SM8735P，`msm-id=0x2b6`，`miboard-id=0xa`）**，**严禁**与小米平板 8 Pro（`piano` / SM8750P）的镜像、内核或 DTB 混用。
-> - 目前 **Stage 1–4b** 的全部实机验证均通过 **`fastboot boot` 纯内存（RAM）启动**完成（`ufs@1d84000` 默认禁用），**不写入 UFS、不修改分区表、不触碰 `dtbo` / `vbmeta` / A/B 槽位**。
-> - 本仓库**目前不包含**任何私有固件、原厂分区转储、设备标定数据（如传感器 `persist` registry）或个人隐私信息。
+
 
 ---
 
@@ -31,8 +33,8 @@
 | **Stage 3a** | ✅ 已实机验收 | `dispcc-sm8735` + DPU 12.3 + 4nm 双 DSI PHY v5.2（修复从 PLL 镜像与 `CMN_CTRL_5`）+ 华星光电 CSOT **3200×2136 144 Hz** 原生显示 |
 | **Stage 3b** | ✅ 内核侧已实机验收 | ADSP + `qcom_pd_mapper` + `pmic_glink`/UCSI/正反插（`GPIO122`）+ `fsa4480` + 4nm QMP v6 USB3/DP PHY + `xiaomi_qbg` 单电芯电量/USB 遥测 + FastRPC |
 | **Stage 4a** | ✅ 内核侧已实机验收 | Adreno 825 GPU（`gpucc-sm8735` + 根治 `cmd-db` 空 `gmxc.lvl` 导致的 GMU 二次唤醒超时，11 档 `264–1150 MHz` DVFS 零报错）与 Iris VPU 3.3（2-pipe）硬编解码 |
-| **Stage 4b** | ✅ 已实机验收 | 交叉构建无 LLVM 的 **Mesa 26.2.6** + Adreno 825 回移补丁；实机通过 GLES 3.2、Vulkan 1.4.354 Turnip、**144 Hz 原生 GNOME Wayland 硬件合成**及 GStreamer 6 路 V4L2 硬编解码枚举 |
-| **Stage 5** | 🔄 调研完成 / 即将实施 | **5a** WCN7750 蓝牙与 WPSS 探活 → **5b** AudioReach / DMIC + 4× SIA9187 扬声器 → **5c** `s2idle` 深度休眠 + TI `bq25960` 45W 快充（含可选 80% 电池保护）→ **5a+** 集成 WCN7750 Wi-Fi 专项 |
+| **Stage 4b** | ✅ 已实机验收 | 交叉构建无 LLVM 的 Mesa 26.2.6 + Adreno 825 回移补丁；实机通过 GLES 3.2、Vulkan 1.4.354 Turnip、**144 Hz 原生 GNOME Wayland 硬件合成**及 GStreamer 6 路 V4L2 硬编解码枚举 |
+| **Stage 5** | ✅ 已实机验收 | **5a** WCN7750 蓝牙与 WPSS 探活 → **5b** AudioReach / DMIC + 4× SIA9187 扬声器 → **5c** `s2idle` 深度休眠 + TI `bq25960` 45W 快充（含可选 80% 电池保护）→ **5a+** 集成 WCN7750 Wi-Fi 专项 |
 | **Stage 6** | ⏳ 待开展 | 双系统持久化落盘与切换工具链、SSC 传感器用户态、摄像头（OV13B10 / OV08D10）、红外发射、手写笔无线充及完整 Ubuntu 生态 |
 
 ---
@@ -53,10 +55,10 @@
 | **USB-C / UCSI** | DWC3 + 4nm QMP v6（`88e8000`）+ `fsa4480` + `GPIO122` | ✅ 正常运行 | 支持正反插检测、PD 3.0 与 5 Gbps 协商能力；`fsa4480` 仅用于 SBU/DP（不支持被动模拟耳机） |
 | **电池与电源遥测** | `P82_9200mah_45w`（PM7550BA QBG） | ✅ 只读遥测 | 独立驱动 `xiaomi_qbg`（ADSP 双 Owner：`0x8009` QBG + `0x800a` MCA USB） |
 | **传感器（SSC）** | `lsm6dso` / `qmc6308` / `stk3bcx`（经 ADSP） | 🟡 内核侧就绪 | 私有配置已提取，待 Stage 6 持久化根系统接入 `hexagonrpcd` + `libssc` |
-| **蓝牙** | WCN7750-BT（`uart14@898000` / `ornbtfw10`） | 🔄 Stage 5a | 硬件接线与供电轨已查清，待补齐 `btqca`/`hci_qca` 支持并实测 |
-| **Wi-Fi** | 集成式 WCN7750（`wpss` + ICNSS2 Hybrid-Bus） | 🔄 Stage 5a / 5a+ | 无 PCIe，主线 `ath12k` 暂未支持；5a 先跑通 WPSS 探活，Wi-Fi 独立攻关，开发期走 USB NCM |
-| **音频（扬声器 / 麦克风）** | 内置数字麦克风 + 4× SIA9187 扬声器功放 | 🔄 Stage 5b | 4 颗功放与 8 Pro 型号不同，需独立适配驱动并做防爆音限幅 |
-| **快充与休眠** | 单电荷泵 TI `bq25960`（`88c000.i2c@65`）+ `s2idle` | 🔄 Stage 5c | 45W 阶梯快充（默认 100% 充满，可选 80% 电池保护）与 `cluster_pd` 深度待机 |
+| **蓝牙** | WCN7750-BT（`uart14@898000` / `ornbtfw10`） | ✅ Stage 5a | 共享 `gpi_dma2`/`qupv3_2` 底座 + `pm8550vs@6` + `QCA_WCN7750` 蓝牙 |
+| **Wi-Fi** | 集成式 WCN7750（`wpss` + ICNSS2 Hybrid-Bus） | ✅ Stage 5a+ | 成式 WCN7750 `ath12k` Hybrid-AHB 驱动与 `wifi@17110040` DTS，开发期走 USB NCM |
+| **音频（扬声器 / 麦克风）** | 内置数字麦克风 + 4× SIA9187 扬声器功放 | ✅ Stage 5b | 4 颗功放与 8 Pro 型号不同，适配驱动并做防爆音限幅 |
+| **快充与休眠** | 单电荷泵 TI `bq25960`（`88c000.i2c@65`）+ `s2idle` | ✅ Stage 5c | 45W 阶梯快充（默认 100% 充满，可选 80% 电池保护）与 `cluster_pd` 深度待机 |
 | **摄像头 / 红外 / 笔充** | 后 OV13B10 / 前 OV08D10、`ir-spi`、`sc96231` | ⏳ Stage 6 | 归入生态完善阶段 |
 
 ---
