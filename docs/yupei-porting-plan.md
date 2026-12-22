@@ -1,8 +1,8 @@
 # 小米平板 8（`yupei` / SM8735P）主线 Linux + Ubuntu 26.04 移植工程规划与进度总览
 
-> **文档状态**：✅ 已同步至 Stage 4b 实机验收基线与 Stage 5 调研结论  
+> **文档状态**：✅ 已同步至 **Stage 5a / 5a+ / 5b / 5c 全栈实机验收基线**（蓝牙 + 集成式 WCN7750 Wi-Fi `wlan0` 真实三频段扫描 + AudioReach/DMIC/4× SIA9187 音频 + `s2idle`/可选 80% 保护/TI `bq25960` 快充全部通过）  
 > **目标机型**：小米平板 8（`yupei` / P82，型号 `25097RP43C`，SoC **Qualcomm SM8735P / TunaP**，`msm-id=0x2b6`，`soc_id=694`，`miboard-id=0xa`）  
-> **当前代码基线**：`~/yupei-work/linux-yupei` 分支 `yupei/stage4`（commit `b8d26f2d1`，内核 `Linux 7.4-rc2`）  
+> **当前代码基线**：`~/yupei-work/linux-yupei` 分支 `yupei/stage5-wifi`（commit `cb90805f7`，内核 `Linux 7.4-rc2`，基于 `yupei/stage5` @ `ef55ccbfc`）  
 > **安全红线**：截至 Stage 4b 验收及整个 Stage 5 开发周期，全部实机验证均仅采用 `fastboot boot` 纯内存启动且保持 `ufs@1d84000` 为 `disabled`（仅 Stage 2a 经独立只读诊断 DTS 探盘一次），**零分区写入、零改写 A/B 槽、`dtbo` 或 `vbmeta`**；持久化双系统落盘统一安排在 Stage 6 完整备份后执行。
 
 ### 工程文档导航目录
@@ -14,7 +14,8 @@
 | [stage2-3a-peripherals-display-spec.md](stage2-3a-peripherals-display-spec.md) | Stage 2a/2b 外设、UFS 只读诊断、纯 RAM Ubuntu 26.04 桌面（SVE 排障）+ Stage 3a 原生双 DSI 144 Hz 显示 | ✅ 已实机验收 |
 | [stage3b-adsp-power-sensors-spec.md](stage3b-adsp-power-sensors-spec.md) | Stage 3b ADSP、PMIC GLINK/UCSI、4nm QMP v6 USB3/DP PHY、`xiaomi_qbg` 单电芯遥测与 FastRPC | ✅ 内核已验收 |
 | [stage4-gpu-video-spec.md](stage4-gpu-video-spec.md) | Stage 4a Adreno 825 GPU / GMU 修复 / Iris VPU 3.3 + Stage 4b Mesa 26.2.6 与 144 Hz 硬件桌面 | ✅ 已实机验收 |
-| [stage5-connectivity-audio-power-spec.md](stage5-connectivity-audio-power-spec.md) | Stage 5a 蓝牙与 WPSS/Wi-Fi、5b AudioReach/DMIC/4× SIA9187、5c `bq25960` 45W 快充与 `s2idle` | 🔄 调研完成待实施 |
+| [stage5-connectivity-audio-power-spec.md](stage5-connectivity-audio-power-spec.md) | Stage 5a 蓝牙与 WPSS/Wi-Fi、5b AudioReach/DMIC/4× SIA9187、5c `bq25960` 45W 快充与 `s2idle` | ✅ 5a/5b/5c 已实机验收 |
+| [stage6-wifi-peripherals-dualboot-spec.md](stage6-wifi-peripherals-dualboot-spec.md) | Stage 5a+ 集成式 WCN7750 `ath12k` Hybrid-AHB Wi-Fi 实机验收 + Stage 6 外设与双系统落盘规格 | ✅ 5a+ Wi-Fi 已实机验收，Stage 6 待启动 |
 
 ---
 
@@ -30,7 +31,10 @@
 | **Stage 3b** | ✅ 内核已验收 | `yupei/stage3` (`4f14e7b2a`) | ADSP + `qcom_pd_mapper` + `pmic_glink`/UCSI/正反插（`GPIO122`）+ `fsa4480` + 4nm QMP v6 USB3/DP PHY + `xiaomi_qbg` 单电芯双 Owner（`0x8009`+`0x800a`）电量/USB 遥测 + FastRPC `/dev/fastrpc-adsp-secure`（[stage3b-adsp-power-sensors-spec.md](stage3b-adsp-power-sensors-spec.md)） |
 | **Stage 4a** | ✅ 内核已验收 | `yupei/stage4` (`b8d26f2d1`) | Adreno 825 GPU（`gpucc-sm8735` + `gxclkctl` + `a8xx_catalog` + 根治空 `gmxc.lvl`/GMU 投票表等 3 处缺陷，3 轮休眠唤醒 + `CP_NOP` + 11 档 DVFS 零报错）与 Iris VPU 3.3 2-pipe 硬编解码（`videocc-sm8735` + `/dev/video0..1`）（[stage4-gpu-video-spec.md](stage4-gpu-video-spec.md)） |
 | **Stage 4b** | ✅ 已实机验收 | 同 `yupei/stage4` + Mesa 26.2.6 | 无 LLVM 交叉构建 Mesa 26.2.6 + `yupei-adreno825.patch`；实机通过 GLES 3.2（`egl-smoke` + 4000 上下文压测）、Vulkan 1.4.354 Turnip（`vk-smoke`）、144 Hz 原生 GNOME Wayland 硬件合成（零 `libLLVM`）、GStreamer 6 路 V4L2 硬编解码枚举；定位并修复 `/tmp/.X11-unix` 属主坑（[stage4-gpu-video-spec.md](stage4-gpu-video-spec.md)） |
-| **Stage 5** | 🔄 调研完成待编码 | 待切出 `yupei/stage5` | 5a WCN7750-BT 蓝牙与 WPSS 探活 → 5b AudioReach + DMIC（`gpio152`）+ 4× SIA9187（`PRIMARY_TDM_RX_0`）→ 5c `s2idle` 休眠 + 可选 80% 保护 + `bq25960` 45W 快充 → 5a+ 集成式 WCN7750 Wi-Fi 专项（[stage5-connectivity-audio-power-spec.md](stage5-connectivity-audio-power-spec.md)） |
+| **Stage 5a** | ✅ 已实机验收 | `yupei/stage5` (`cc596a6a8`) | 共享 `gpi_dma2`/`qupv3_2` 底座 + `pm8550vs@6` + `QCA_WCN7750`（`ornbtfw10.mbn` + `ornnv10.bin` 3 Mbps 零报错，BT 6.0 / `0x8441`，3 秒 BLE 扫描收 297 广播 / 42 设备）+ `remoteproc_wpss` `running`（122 ms 零 crash，QRTR 枚举 `WLFW 0x45` 且 `IND_REGISTER` 成功）（[stage5-connectivity-audio-power-spec.md](stage5-connectivity-audio-power-spec.md)） |
+| **Stage 5b** | ✅ 已实机验收 | `yupei/stage5` (`79250f6be`) | ADSP AudioReach（`q6apm`/`q6prm`/`lpass_tlmm`/`lpass_vamacro`）+ 3 对 LPI DMIC（AP `gpio152` 使能）实录通过 + 离线解包 `sipa.bin`/`Mi_acdb_cal.acdb` + 硅片标定 `snd-soc-sia91xx.c` 四重硬保护（`0x14=0x2bc8` / `0x19=0x2448` / `0x1b` `0.0625 dB/步` 默认 `-14.75 dB` 硬顶 `-12.75 dB`）+ `PRIMARY_TDM_RX_0` 4 声道低电平声学闭环（SNR `+59.6 dB`、4 路独立隔离 `+29.5..+50.9 dB`、0 故障中断、5 轮全双工零 XRUN）（[stage5-connectivity-audio-power-spec.md](stage5-connectivity-audio-power-spec.md)） |
+| **Stage 5c** | ✅ 已实机验收 | `yupei/stage5` (`e84c7cb36`) | PSCI OSI 层次电源域（`cpu_pd0..7` + `cluster_pd` + `apps_rsc`）+ `/dev/rtc0` + `pmic_pwrkey`/`pmic_resin`/`SW_LID`（`EV_ACT_DEASSERTED`）+ `panel` follower + `xiaomi_qbg.c` 白名单控制面（默认 100% / 可选 80% / `inhibit-charge` / 9V PD & PPS 协同）+ TI `bq25960@65`（`DEV_INFO=0x00`，全保护寄存器 100% 匹配原厂 DTBO、单电池零污染、硬件看门狗 + `GPIO190` 急停 + PM `.prepare()` 停泵）+ 含/去 `clk_ignore_unused pd_ignore_unused` 均 2/2 轮 `s2idle` 零告警闭环；同步固化 `prepare-ubuntu-yupei` `/tmp/.X11-unix` 权限（[stage5-connectivity-audio-power-spec.md](stage5-connectivity-audio-power-spec.md)） |
+| **Stage 5a+** | ✅ 已实机验收 | `yupei/stage5-wifi` (`cb90805f7`) | 集成式 WCN7750 `ath12k` Hybrid-AHB 驱动 + `wifi@17110040` DTS（`RPMH_RF_CLK1` + `wcn_sw_ctrl` + `GICD_SETSPI_NSR` `ep_base_data=800` + 512 KiB 窗口 + QMI `DEVICE_INFO`/`QDSS`/`FW_INIT_DONE` + 修复 `ddr_range` `ei_array`）；纯 RAM 通过 Level 1–3：`phy0`/`wlan0` 注册并实测扫描 13 AP（2.4G: 6 / 5G: 7，RSSI `-85.0..-43.0 dBm`），0 WPSS crash / 0 SMMU fault（[stage6-wifi-peripherals-dualboot-spec.md](stage6-wifi-peripherals-dualboot-spec.md)） |
 | **Stage 6** | ⏳ 待规划实施 | — | 持久化双系统落盘（A 槽三镜像组 + 分区备份）、SSC 传感器用户态、摄像头（OV13B10/OV08D10）、红外/笔充、GunyahVM / Waydroid 与发布工具链 |
 
 ---
@@ -44,10 +48,10 @@
 | **触控 + 手写笔（NT36532E）& 磁吸键盘（WN8030）& 双 KTZ8866 背光** | 复用 8 Pro 驱动框架，换用 `yupei` 固件、引脚与本机标定 | ✅ **已攻克（Stage 2a–4b 实机通过）** |
 | **ADSP + USB-C（4nm QMP v6 + `GPIO122` + `fsa4480`）+ 单电芯电池遥测** | `yupei` ADSP 不响应通用 `qcom_battmgr`；已落位独立只读驱动 `xiaomi_qbg.c`（双 Owner `0x8009`+`0x800a`）与 `sm8650_usb3dpphy_cfg` | ✅ **内核已攻克（Stage 3b 实机通过）**；SSC 传感器用户态待 Stage 6 打包 |
 | **Adreno 825 GPU & Iris VPU 3.3 硬编解码** | 7.4-rc2 缺 `0x44030000` 目录项且 `a6xx_gmu.c` 未判空 `gmxc.lvl`；Mesa 26.2.6 未收录 A825；已补全内核 3 处 GMU 修复、Iris 2-pipe 支持及 Mesa `yupei-adreno825.patch` | ✅ **已攻克（Stage 4a/4b 实机零报错通过）** |
-| **蓝牙（WCN7750-BT / `ornbtfw10`）** | 7.4-rc2 `btqca`/`hci_qca` 尚无 `QCA_WCN7750` 枚举与匹配项，但协议栈与 WCN6750/7850 高度同源 | 🟡 **低-中风险**：需约 80–120 行内核补丁 + `qupv3_2`/`uart14`/`pm8550vs@6` DTS，Stage 5a 优先落地 |
-| **Wi-Fi（集成式 WCN7750 + WPSS + ICNSS2 Hybrid-Bus）** | **当前最大硬骨头**：WPSS remoteproc 仅需 1 行匹配，但截至 7.4-rc2 上游 `ath12k` 仅支持 PCIe 与 IPQ 路由器 AHB，**尚无移动端 ICNSS2 + WPSS Hybrid-Bus 支持** | 🔴 **高风险**：Stage 5a 先落 WPSS `running` 与 QRTR/QMI 探活，独立拆为 Stage 5a+ 攻坚，不阻塞 5b/5c |
-| **音频（ADSP AudioReach + DMIC + 4 × SIA9187 功放）** | 无外置 Codec；DMIC 需 AP `gpio152` 使能；4× SIA9187 挂 **`PRIMARY_TDM_RX_0`** 且无主线驱动，参数全部由 `sipa.bin` 控制 | 🟠 **中高风险**：分三步（先纯 DMIC 录音 → 离线解包 `sipa.bin` + 静音 ID 探针 → 精简 `snd-soc-sia91xx.c` 双层硬件限幅发声）防爆音烧喇叭 |
-| **TI `bq25960` 45W 快充与 `s2idle` 深度休眠** | **纠偏**：主线 `bq25980_charger.c` 并非开箱即用，存在 4 处缺陷（含 `busocp` 下限误写致 probe `-EINVAL`、多余双电池注册等），且 `11-003f` 为辅助占位页严禁盲写；`s2idle` 需补 `cluster_pd` 并绑定 `apps_rsc` | 🟡 **中等风险**：Stage 5c 先跑通 `s2idle` 唤醒，再在 `xiaomi_qbg.c` 加白名单写接口实现“默认 100% 充满 + 可选 80% 电池保护”与 `bq25960` 阶梯提速 |
+| **蓝牙（WCN7750-BT / `ornbtfw10`）** | 7.4-rc2 原生无 `QCA_WCN7750`；已在 `btqca`/`hci_qca` 补齐 `QCA_WCN7750`（`ornbtfw10.mbn` + `ornnv10.bin`）与 `qupv3_2`/`uart14`/`pm8550vs@6` DTS | ✅ **已攻克（Stage 5a 实机通过：BT 6.0 / 3 秒扫 42 BLE 设备）** |
+| **Wi-Fi（集成式 WCN7750 + WPSS + Hybrid-AHB）** | 上游 `ath12k` 原生无移动端 Hybrid-AHB 支持；已独立实现 `ATH12K_HW_WCN7750_HW10` 传输层、QMI `DEVICE_INFO`/QDSS 下发与主线 `ddr_range` `ei_array` 修复 | ✅ **已攻克（Stage 5a+ 实机通过：`phy0`/`wlan0` 注册 + 实测扫描 13 AP，0 WPSS crash / 0 SMMU fault）** |
+| **音频（ADSP AudioReach + DMIC + 4 × SIA9187 功放）** | 无外置 Codec；DMIC 需 AP `gpio152` 使能；已新增带四重防烧喇叭硬保护的 `snd-soc-sia91xx.c`、`sc8280xp.c`（`xiaomi,yupei-sndcard`、`PRIMARY_TDM_RX_0`）与 `Xiaomi-Pad-8.m4` / UCM2 | ✅ **已攻克（Stage 5b 实机通过：3 对 DMIC + 4 声道闭环 SNR `+59.6 dB` / 0 故障中断）** |
+| **TI `bq25960` 45W 快充与 `s2idle` 深度休眠** | 已补齐 `cluster_pd`/`apps_rsc`、`pmk8550_rtc`、唤醒源、`xiaomi_qbg.c` 白名单控制面（默认 100%/可选 80% + 9V PD/PPS 协同）及修补 `bq25980_charger.c` 全部缺陷（实机 `0x65` `DEV_INFO=0x00`，`0x3f` NACK 未挂载） | ✅ **已攻克（Stage 5c 实机通过：全栈 2 轮 `s2idle` 零告警、含/去 `clk_ignore_unused` 均稳定）**；待人工配合复核拔线深度掉电与 45W PPS 实充功率 |
 | **摄像头（OV13B10 + CN3927V / OV08D10）与红外/笔充** | 需独立移植 `camcc-sm8735` 与对应传感器驱动 | 🟡 **低优先级**：归入 Stage 6 |
 
 ---
@@ -59,7 +63,7 @@
 - `e:\xiaomi-pad8-linux\docs\`：全阶段工程基线、技术规格与排障记录（**严格脱敏，零隐私信息**）。
 - `e:\xiaomi-pad8-linux\work\stage*-out\`：各阶段可复现补丁（`yupei-stage*.patch`、`yupei-adreno825.patch`）、交叉构建脚本与实机验收日志。
 - `e:\xiaomi-pad8-linux\work\private-firmware\`（**严格不入库**）：从本机与原厂包只读提取的 ADSP/GPU/VPU/触控/键盘/蓝牙/WPSS/传感器私有固件与本机标定文件。
-- `~/yupei-work/linux-yupei`：基于 `yzddmr6/linux-sm8750`（Linux `7.4-rc2`，commit `e87020348`）按阶段维护的清洁提交树（`yupei/stage1` → `yupei/stage2` → `yupei/stage3` → `yupei/stage4`）。
+- `~/yupei-work/linux-yupei`：基于 `yzddmr6/linux-sm8750`（Linux `7.4-rc2`，commit `e87020348`）按阶段维护的清洁提交树（`yupei/stage1` → `yupei/stage2` → `yupei/stage3` → `yupei/stage4` → `yupei/stage5`）。
 
 ---
 
@@ -87,12 +91,12 @@
 - **Stage 4a（内核侧 `b8d26f2d1`）**：新增 `gpucc-sm8735.c`、`gxclkctl` 匹配、`videocc-sm8735.c`、Adreno 825（`0x44030000`，2 Slices / 4 CCU / `2432 KiB` GMEM / 11 档 `264–1150 MHz`）与 Iris VPU 3.3（2-pipe `vpu30_2v.mbn`）；**根治 SM8735P 二次唤醒超时死锁**——诊断出 `cmd-db` 中 `gmxc.lvl` 为 16 项全零占位表导致 `gx_arc_votes` 静默全零，在 `a6xx_gmu.c` 合入 3 处修复（判空回退 `mx.lvl`、检查 `pwrlevels_probe` 返回值、修正 `dep_votes` 高 18 位掩码 `0x3ffffU << 14`），实机通过 3 轮冷启/休眠/唤醒 + `CP_NOP` + DVFS 与 `/dev/video0..1` `STREAMON OK`。
 - **Stage 4b（用户态 Mesa 26.2.6）**：以 `-Dllvm=disabled` 交叉构建 Mesa 26.2.6 并合入回移补丁 `yupei-adreno825.patch`（含 `QCTDD10982019` 与 `a8xx_vpc_cache_med`），实机纯 RAM 验收通过 OpenGL ES 3.2（`egl-smoke` + 4000 上下文压测）、Vulkan 1.4.354 Turnip（`vk-smoke`）、144 Hz 原生 GNOME Wayland 硬件合成（零 `libLLVM` 映射）及 GStreamer 6 路 V4L2 硬编解码枚举；同步定位并固化 Ubuntu 26.04 首次向导 `/tmp/.X11-unix` 属主坑（`root:root 1777`）。详见 [stage4-gpu-video-spec.md](stage4-gpu-video-spec.md)。
 
-### Stage 5：三大硬件差异专项攻关（🔄 硬件调研完成，即将启动实施）
-详细寄存器、引脚、保护阈值与分步验收方案见 [stage5-connectivity-audio-power-spec.md](stage5-connectivity-audio-power-spec.md)：
-1. **Stage 5a（共享 `qupv3_2` 底座 + 蓝牙 + WPSS 探活）**：落位 `gpi_dma2`/`qupv3_2`/`pm8550vs@6`，补齐 `btqca`/`hci_qca` 对 `QCA_WCN7750`（`ornbtfw10`）支持，同步拉起 `remoteproc_wpss`（1 行匹配）并通过 QRTR/QMI 探活获取 WCN7750 实机 `DEVICE_INFO`。
-2. **Stage 5b（ADSP AudioReach + DMIC + 4 × SIA9187 功放）**：先跑通 3 对 LPI DMIC（含 AP `tlmm gpio152` 使能）纯录音，再离线解包 `sipa.bin` 并静音核验 4 颗 SIA9187 ID，最后合入带四重防爆音/防烧喇叭硬限幅的 `snd-soc-sia91xx.c`（`PRIMARY_TDM_RX_0`）与 `Xiaomi-Pad-8.m4` 拓扑 / UCM2。
-3. **Stage 5c（`s2idle` 休眠 + 45W 快充 + 可选 80% 电池保护）**：补齐 `cpus/idle-states`、`domain-idle-states`、`cluster_pd` 与 `apps_rsc` 电源域及物理唤醒源（含霍尔 `GPIO134` `EV_ACT_DEASSERTED`）；在 `xiaomi_qbg.c` 实现“默认 100% 充满 + 可选 80% 电池保护”白名单写接口；修补主线 `bq25980_charger.c` 4 处缺陷后对 `bq25960@65` 执行 `20W → 30W → 45W` 阶梯实测（严禁盲写 `0x3f`）。
-4. **Stage 5a+（集成式 WCN7750 Wi-Fi 专项）**：在不阻塞 5b/5c 的前提下，基于 5a 实机 QMI 情报专项推进 `ath12k` Hybrid-Bus 驱动。
+### Stage 5：三大硬件差异专项攻关（✅ Stage 5a / 5a+ / 5b / 5c 全部实机验收通过）
+详细寄存器、引脚、保护阈值、实机验收记录与分步方案见 [stage5-connectivity-audio-power-spec.md](stage5-connectivity-audio-power-spec.md)：
+1. **Stage 5a（✅ 已实机验收，`yupei/stage5` @ `cc596a6a8`）**：落位共享 `gpi_dma2`/`qupv3_2` 底座、`pm8550vs@6` 及 5 路物理供电轨，补齐 `btqca`/`hci_qca` `QCA_WCN7750`（`ornbtfw10.mbn` + `ornnv10.bin`）并实机通过 BT 6.0 / 3 秒 BLE 扫描（297 广播 / 42 设备）；同步拉起 `remoteproc_wpss`（`running` 零 crash）并经 QRTR 枚举 `WLFW (0x45)` 完成 QMI `IND_REGISTER` 探活。
+2. **Stage 5b（✅ 已实机验收，`yupei/stage5` @ `79250f6be`）**：打通 ADSP AudioReach（`q6apm`/`q6prm`/`lpass_tlmm`/`lpass_vamacro`）与 3 对 LPI DMIC（AP `tlmm gpio152` 使能）纯录音；离线解包 `sipa.bin` / `Mi_acdb_cal.acdb` 并结合硅片标定精确锁定 4 通道 TDM 槽位（`0x15`）、Receiver `-6 dB` 模式（`0x14`）、Boost 封顶（`0x18`/`0x19`/`0x1c`）与 `0.0625 dB/步` 硬件数字音量（`0x1b`）；合入带四重防烧喇叭保护的 `snd-soc-sia91xx.c`、`xiaomi,yupei-sndcard` 与 `Xiaomi-Pad-8-tplg.bin` / UCM2 / PipeWire 配置，实机通过 4 声道及单声道低电平闭环声学验证与 5 轮全双工稳定性测试（0 故障中断、0 XRUN）。
+3. **Stage 5c（✅ 已实机验收，`yupei/stage5` @ `e84c7cb36`）**：补齐 PSCI OSI 层次电源域（`cpu_pd0..7` + `cluster_pd` + `apps_rsc`）、`/dev/rtc0` 与全套唤醒源（`pmic_pwrkey`/`pmic_resin`/霍尔 `GPIO134` `EV_ACT_DEASSERTED`/`panel` follower）；在 `xiaomi_qbg.c` 实现严格白名单写接口（默认 100% 充满 / 可选 80% 电池保护 / `inhibit-charge` / 9V PD & PPS 协同，绝不关 JEITA）；修补 `bq25980_charger.c` 全部缺陷并在 `i2c11` 仅挂载 `bq25960@65`（实机 `DEV_INFO=0x00`、`0x3f` NACK、全保护寄存器 100% 吻合 Pad 8 DTBO、单一电池零污染、PM `.prepare()` 根治休眠竞态），含/去 `clk_ignore_unused pd_ignore_unused` 均 2/2 轮 `s2idle` 零告警闭环，同步固化 `prepare-ubuntu-yupei` `/tmp/.X11-unix` 权限。
+4. **Stage 5a+（✅ 已实机验收，`yupei/stage5-wifi` @ `cb90805f7`）**：新增 `wifi@17110040` DTS（`05c2b8adf`）与 `ath12k` 集成式 WCN7750 Hybrid-AHB 驱动（`cb90805f7`，8 文件 +898/-29 行），攻克 `qdss_trace_config_perf_v1.cfg`（`0x0044`）触发 `FW_INIT_DONE_IND`、`HOST_CAP` `ddr_range` `ei_array` 缺陷、`GICD_SETSPI_NSR` `ep_base_data=800` 与 512 KiB 窗口映射，纯 RAM 全通过 Level 1–3（`phy0`/`wlan0` 注册 + 实测扫描 13 AP，0 WPSS crash / 0 SMMU fault）。详见 [stage6-wifi-peripherals-dualboot-spec.md](stage6-wifi-peripherals-dualboot-spec.md)。
 
 ### Stage 6：双系统持久化落盘与进阶生态完善（⏳ 待规划实施）
 - 完整备份全部非 `userdata` 分区与各 LUN 原始 GPT 并校验 SHA-256；适配 8 Pro 的 A 槽 v4 三镜像组与双系统切换体系，落盘 Ubuntu 26.04 ARM64（固化 `/etc/tmpfiles.d/x11-yupei.conf`、Mesa 26.2.6 宿主同名 `.deb`、NT36532E 触控/手写笔与 WN8030 键盘认证、SSC 传感器 `hexagonrpcd`/`libssc`/`iio-sensor-proxy`）。
@@ -109,6 +113,6 @@
 4. **纯 RAM 与持久化镜像的 `/tmp/.X11-unix` 属主坑**：所有 Ubuntu 26.04 根镜像与 RAM Overlay 必须通过 `/etc/tmpfiles.d/x11-yupei.conf` 预确保 `/tmp/.X11-unix` 为 `1777 root:root`，否则 `gnome-initial-setup`（UID `60578`）交接给新建用户时会因 XWayland 权限校验失败而退回空白向导会话。
 5. **纯 RAM 零写入纪律**：在 Stage 5 全部完成前，主板级 DTS `sm8735-xiaomi-yupei.dts` 始终保持 `&ufs_mem_hc` / `&ufs_mem_phy` 禁用，每次实机测试均确认 `UFS_DISABLED_CONFIRMED`。
 
-### 4.2 下一阶段（Stage 5）直接入口
-- 完整技术方案与分步验收标准已固化于 **[stage5-connectivity-audio-power-spec.md](stage5-connectivity-audio-power-spec.md)**。
-- 实施起点：基于当前干净的 `yupei/stage4`（commit `b8d26f2d1`）切出 `yupei/stage5` 分支，按 **5a（共享 `qupv3_2` + 蓝牙 `ornbtfw10` + WPSS 探活）→ 5b（DMIC + 4× SIA9187）→ 5c（`s2idle` + 可选 80% 电池保护 + `bq25960` 45W 快充）→ 5a+（集成 WCN7750 Wi-Fi）** 的顺序稳步推进。
+### 4.2 下一阶段（Stage 6）直接入口
+- 完整技术方案与双系统落盘前置铁律已固化于 **[stage6-wifi-peripherals-dualboot-spec.md](stage6-wifi-peripherals-dualboot-spec.md)**。
+- 实施进度：Stage 1–5（含 Stage 5a 蓝牙、Stage 5a+ 集成式 WCN7750 Wi-Fi、Stage 5b 音频、Stage 5c 快充与 `s2idle`）已全部实机纯 RAM 验收通过，下一阶段进入 **Stage 6（进阶外设与双系统持久化落盘）**。
