@@ -1,0 +1,1264 @@
+From 4f14e7b2a5873cc98b1ccf550b2b6254e31b6a5f Mon Sep 17 00:00:00 2001
+From: yupei-dev <yupei-dev@localhost>
+Date: Mon, 21 Dec 2026 09:40:09 +0800
+Subject: [PATCH] arm64: qcom: SM8735 (yupei) Stage 3b - ADSP, PMIC GLINK/UCSI,
+ 4nm QMP USB/DP PHY, QBG battery, FastRPC
+
+Add SM8735P (Xiaomi Pad 8 / yupei) Stage 3b subsystem support on top of Stage 3a native dual-DSI display:
+- IPC & ADSP: IPCC@406000, AOSS QMP@c300000, SMP2P ADSP, remoteproc_adsp@3000000 (qcom,sm8735-adsp-pas), qcom_pd_mapper match for sm8735/tuna/yupei (instance ID 74)
+- USB-C / SuperSpeed / DP AltMode: 4nm QMP v6 USB3-DP Combo PHY (qcom,sm8735-qmp-usb3-dp-phy using sm8650_usb3dpphy_cfg, reg 0x88e8000 size 0x3000), i2c3 + fsa4480@42 SBU switch, DWC3 OTG super-speed + LPM quirks, pmic-glink orientation-gpios on TLMM GPIO122
+- Battery & USB telemetry: xiaomi_qbg PMIC GLINK auxiliary driver (owner 0x8009 QBG fuel gauge for P82_9200mah_45w single battery + owner 0x800a MCA USB charger telemetry), matched via xiaomi,yupei-pmic-glink
+- ADSP FastRPC: adsp_heap_mem (12 MiB shared-dma-pool) and fastrpc compute-cb@3..8 (apps_smmu SIDs 0x1003..0x1008, vmids LPASS/ADSP_HEAP)
+
+Verified on Xiaomi Pad 8 (yupei) in pure-RAM boot alongside Stage 3a native 3200x2136 dual-DSI DSC display (PHY0/PHY1 CLK_CFG0=0x51, PHY0 CMN_CTRL_5=0x07, zero SMMU faults, zero deferred probes).
+---
+ .../boot/dts/qcom/sm8735-xiaomi-yupei.dts     |  93 ++-
+ arch/arm64/boot/dts/qcom/sm8735.dtsi          | 316 +++++++++-
+ drivers/phy/qualcomm/phy-qcom-qmp-combo.c     |   4 +
+ drivers/power/supply/Kconfig                  |   9 +
+ drivers/power/supply/Makefile                 |   1 +
+ drivers/power/supply/xiaomi_qbg.c             | 539 ++++++++++++++++++
+ drivers/remoteproc/qcom_q6v5_pas.c            |   1 +
+ drivers/soc/qcom/pmic_glink.c                 |  21 +
+ drivers/soc/qcom/qcom_pd_mapper.c             |   5 +-
+ include/linux/soc/qcom/pmic_glink.h           |   1 +
+ 10 files changed, 982 insertions(+), 8 deletions(-)
+ create mode 100644 drivers/power/supply/xiaomi_qbg.c
+
+diff --git a/arch/arm64/boot/dts/qcom/sm8735-xiaomi-yupei.dts b/arch/arm64/boot/dts/qcom/sm8735-xiaomi-yupei.dts
+index 4d2ca64a1..2798487e6 100644
+--- a/arch/arm64/boot/dts/qcom/sm8735-xiaomi-yupei.dts
++++ b/arch/arm64/boot/dts/qcom/sm8735-xiaomi-yupei.dts
+@@ -65,6 +65,54 @@ opp-0 {
+ 		};
+ 	};
+ 
++	pmic-glink {
++		compatible = "xiaomi,yupei-pmic-glink",
++			     "qcom,sm8735-pmic-glink",
++			     "qcom,sm8550-pmic-glink",
++			     "qcom,pmic-glink";
++		orientation-gpios = <&tlmm 122 GPIO_ACTIVE_HIGH>;
++		pinctrl-0 = <&usb_orientation_default>;
++		pinctrl-names = "default";
++		#address-cells = <1>;
++		#size-cells = <0>;
++
++		connector@0 {
++			compatible = "usb-c-connector";
++			reg = <0>;
++			power-role = "dual";
++			data-role = "dual";
++
++			ports {
++				#address-cells = <1>;
++				#size-cells = <0>;
++
++				port@0 {
++					reg = <0>;
++
++					pmic_glink_con_hs: endpoint {
++						remote-endpoint = <&usb_1_dwc3_hs>;
++					};
++				};
++
++				port@1 {
++					reg = <1>;
++
++					pmic_glink_con_ss: endpoint {
++						remote-endpoint = <&usb_1_qmpphy_out>;
++					};
++				};
++
++				port@2 {
++					reg = <2>;
++
++					pmic_glink_con_sbu: endpoint {
++						remote-endpoint = <&fsa4480_sbu_mux>;
++					};
++				};
++			};
++		};
++	};
++
+ 	gpio-keys {
+ 		compatible = "gpio-keys";
+ 
+@@ -261,12 +309,28 @@ &usb_1_hsphy {
+ 	status = "okay";
+ };
+ 
++&usb_1_qmpphy {
++	vdda-phy-supply = <&vreg_l3b_0p88>;
++	vdda-pll-supply = <&vreg_l4b_1p2>;
++	status = "okay";
++};
++
++&usb_1_qmpphy_out {
++	remote-endpoint = <&pmic_glink_con_ss>;
++};
++
+ &usb_1 {
+-	dr_mode = "peripheral";
+-	maximum-speed = "high-speed";
++	dr_mode = "otg";
++	maximum-speed = "super-speed";
++	usb-role-switch;
++	role-switch-default-mode = "peripheral";
+ 	status = "okay";
+ };
+ 
++&usb_1_dwc3_hs {
++	remote-endpoint = <&pmic_glink_con_hs>;
++};
++
+ &gpi_dma1 {
+ 	status = "okay";
+ };
+@@ -287,6 +351,25 @@ backlight_secondary: backlight@11 {
+ 	};
+ };
+ 
++/* USB-C SBU analog switch (stock qupv3_se3_i2c, fsa4480@42). */
++&i2c3 {
++	clock-frequency = <400000>;
++	status = "okay";
++
++	fsa4480: typec-mux@42 {
++		compatible = "fcs,fsa4480";
++		reg = <0x42>;
++		mode-switch;
++		orientation-switch;
++
++		port {
++			fsa4480_sbu_mux: endpoint {
++				remote-endpoint = <&pmic_glink_con_sbu>;
++			};
++		};
++	};
++};
++
+ /* Primary KTZ8866 backlight (stock qupv3_se6_i2c, ktz8866,id = 0, HWEN GPIO26). */
+ &i2c6 {
+ 	clock-frequency = <400000>;
+@@ -451,6 +534,12 @@ &mdss_dsi1_phy {
+ 	status = "okay";
+ };
+ 
++&remoteproc_adsp {
++	firmware-name = "qcom/sm8735/yupei/adsp.mdt",
++			"qcom/sm8735/yupei/adsp_dtb.mdt";
++	status = "okay";
++};
++
+ &ufs_mem_phy {
+ 	vdda-phy-supply = <&vreg_l1f_0p91>;
+ 	vdda-pll-supply = <&vreg_l4b_1p2>;
+diff --git a/arch/arm64/boot/dts/qcom/sm8735.dtsi b/arch/arm64/boot/dts/qcom/sm8735.dtsi
+index 7fb26f288..e74f31ec6 100644
+--- a/arch/arm64/boot/dts/qcom/sm8735.dtsi
++++ b/arch/arm64/boot/dts/qcom/sm8735.dtsi
+@@ -11,9 +11,12 @@
+ #include <dt-bindings/clock/qcom,sm8735-gcc.h>
+ #include <dt-bindings/clock/qcom,sm8750-tcsr.h>
+ #include <dt-bindings/dma/qcom-gpi.h>
++#include <dt-bindings/firmware/qcom,scm.h>
+ #include <dt-bindings/interconnect/qcom,icc.h>
+ #include <dt-bindings/interconnect/qcom,sm8735-rpmh.h>
+ #include <dt-bindings/interrupt-controller/arm-gic.h>
++#include <dt-bindings/mailbox/qcom-ipcc.h>
++#include <dt-bindings/phy/phy-qcom-qmp.h>
+ #include <dt-bindings/power/qcom,rpmhpd.h>
+ #include <dt-bindings/regulator/qcom,rpmh-regulator.h>
+ #include <dt-bindings/soc/qcom,rpmh-rsc.h>
+@@ -371,6 +374,39 @@ llcc_lpi_mem: memory@ff800000 {
+ 			reg = <0x0 0xff800000 0x0 0x00600000>;
+ 			no-map;
+ 		};
++
++		adsp_heap_mem: adsp-heap-region {
++			compatible = "shared-dma-pool";
++			alloc-ranges = <0x0 0x00000000 0x0 0xffffffff>;
++			alignment = <0x0 0x400000>;
++			size = <0x0 0xc00000>;
++			no-map;
++		};
++	};
++
++	smp2p-adsp {
++		compatible = "qcom,smp2p";
++
++		interrupts-extended = <&ipcc IPCC_CLIENT_LPASS
++					     IPCC_MPROC_SIGNAL_SMP2P
++					     IRQ_TYPE_EDGE_RISING>;
++		mboxes = <&ipcc IPCC_CLIENT_LPASS
++				IPCC_MPROC_SIGNAL_SMP2P>;
++
++		qcom,smem = <443>, <429>;
++		qcom,local-pid = <0>;
++		qcom,remote-pid = <2>;
++
++		smp2p_adsp_out: master-kernel {
++			qcom,entry-name = "master-kernel";
++			#qcom,smem-state-cells = <1>;
++		};
++
++		smp2p_adsp_in: slave-kernel {
++			qcom,entry-name = "slave-kernel";
++			interrupt-controller;
++			#interrupt-cells = <2>;
++		};
+ 	};
+ 
+ 	soc: soc@0 {
+@@ -389,7 +425,7 @@ gcc: clock-controller@100000 {
+ 				 <0>,
+ 				 <0>,
+ 				 <0>,
+-				 <0>;
++				 <&usb_1_qmpphy QMP_USB43DP_USB3_PIPE_CLK>;
+ 			clock-names = "bi_tcxo",
+ 				      "sleep_clk",
+ 				      "pcie_0_pipe_clk",
+@@ -405,6 +441,16 @@ gcc: clock-controller@100000 {
+ 			#power-domain-cells = <1>;
+ 		};
+ 
++		ipcc: mailbox@406000 {
++			compatible = "qcom,sm8735-ipcc", "qcom,ipcc";
++			reg = <0x0 0x00406000 0x0 0x1000>;
++
++			interrupts = <GIC_SPI 229 IRQ_TYPE_LEVEL_HIGH>;
++			interrupt-controller;
++			#interrupt-cells = <3>;
++			#mbox-cells = <2>;
++		};
++
+ 		gpi_dma1: dma-controller@a00000 {
+ 			compatible = "qcom,sm8750-gpi-dma", "qcom,sm6350-gpi-dma";
+ 			reg = <0x0 0x00a00000 0x0 0x60000>;
+@@ -483,6 +529,39 @@ &config_noc SLAVE_QUP_1 QCOM_ICC_TAG_ALWAYS>,
+ 				status = "disabled";
+ 			};
+ 
++			i2c3: i2c@a8c000 {
++				compatible = "qcom,geni-i2c";
++				reg = <0x0 0x00a8c000 0x0 0x4000>;
++
++				interrupts = <GIC_SPI 356 IRQ_TYPE_LEVEL_HIGH>;
++
++				clocks = <&gcc GCC_QUPV3_WRAP1_S3_CLK>;
++				clock-names = "se";
++
++				interconnects = <&clk_virt MASTER_QUP_CORE_1 QCOM_ICC_TAG_ALWAYS
++						 &clk_virt SLAVE_QUP_CORE_1 QCOM_ICC_TAG_ALWAYS>,
++						<&gem_noc MASTER_APPSS_PROC QCOM_ICC_TAG_ALWAYS
++						 &config_noc SLAVE_QUP_1 QCOM_ICC_TAG_ALWAYS>,
++						<&aggre1_noc MASTER_QUP_1 QCOM_ICC_TAG_ALWAYS
++						 &mc_virt SLAVE_EBI1 QCOM_ICC_TAG_ALWAYS>;
++				interconnect-names = "qup-core",
++						     "qup-config",
++						     "qup-memory";
++
++				dmas = <&gpi_dma1 0 3 QCOM_GPI_I2C>,
++				       <&gpi_dma1 1 3 QCOM_GPI_I2C>;
++				dma-names = "tx",
++					    "rx";
++
++				pinctrl-0 = <&qup_i2c3_data_clk>;
++				pinctrl-names = "default";
++
++				#address-cells = <1>;
++				#size-cells = <0>;
++
++				status = "disabled";
++			};
++
+ 			spi4: spi@a90000 {
+ 				compatible = "qcom,geni-spi";
+ 				reg = <0x0 0x00a90000 0x0 0x4000>;
+@@ -748,6 +827,114 @@ tcsr: clock-controller@1fbf000 {
+ 			#clock-cells = <1>;
+ 		};
+ 
++		remoteproc_adsp: remoteproc@3000000 {
++			compatible = "qcom,sm8735-adsp-pas", "qcom,sm8550-adsp-pas";
++			reg = <0x0 0x03000000 0x0 0x10000>;
++
++			interrupts-extended = <&pdc 6 IRQ_TYPE_EDGE_RISING>,
++					      <&smp2p_adsp_in 0 IRQ_TYPE_EDGE_RISING>,
++					      <&smp2p_adsp_in 1 IRQ_TYPE_EDGE_RISING>,
++					      <&smp2p_adsp_in 2 IRQ_TYPE_EDGE_RISING>,
++					      <&smp2p_adsp_in 3 IRQ_TYPE_EDGE_RISING>,
++					      <&smp2p_adsp_in 7 IRQ_TYPE_EDGE_RISING>;
++			interrupt-names = "wdog",
++					  "fatal",
++					  "ready",
++					  "handover",
++					  "stop-ack",
++					  "shutdown-ack";
++
++			clocks = <&rpmhcc RPMH_CXO_CLK>;
++			clock-names = "xo";
++
++			interconnects = <&lpass_lpicx_noc MASTER_LPASS_PROC QCOM_ICC_TAG_ALWAYS
++					 &mc_virt SLAVE_EBI1 QCOM_ICC_TAG_ALWAYS>;
++
++			power-domains = <&rpmhpd RPMHPD_LCX>,
++					<&rpmhpd RPMHPD_LMX>;
++			power-domain-names = "lcx",
++					     "lmx";
++
++			memory-region = <&adspslpi_mem>, <&q6_adsp_dtb_mem>;
++
++			qcom,qmp = <&aoss_qmp>;
++
++			qcom,smem-states = <&smp2p_adsp_out 0>;
++			qcom,smem-state-names = "stop";
++
++			status = "disabled";
++
++			glink-edge {
++				interrupts-extended = <&ipcc IPCC_CLIENT_LPASS
++							     IPCC_MPROC_SIGNAL_GLINK_QMP
++							     IRQ_TYPE_EDGE_RISING>;
++				mboxes = <&ipcc IPCC_CLIENT_LPASS
++						IPCC_MPROC_SIGNAL_GLINK_QMP>;
++				qcom,remote-pid = <2>;
++				label = "lpass";
++
++				fastrpc {
++					compatible = "qcom,fastrpc";
++					qcom,glink-channels = "fastrpcglink-apps-dsp";
++					label = "adsp";
++					memory-region = <&adsp_heap_mem>;
++					qcom,vmids = <QCOM_SCM_VMID_LPASS
++						      QCOM_SCM_VMID_ADSP_HEAP>;
++					#address-cells = <1>;
++					#size-cells = <0>;
++
++					compute-cb@3 {
++						compatible = "qcom,fastrpc-compute-cb";
++						reg = <3>;
++						iommus = <&apps_smmu 0x1003 0x80>,
++							 <&apps_smmu 0x1043 0x20>;
++						dma-coherent;
++					};
++
++					compute-cb@4 {
++						compatible = "qcom,fastrpc-compute-cb";
++						reg = <4>;
++						iommus = <&apps_smmu 0x1004 0x80>,
++							 <&apps_smmu 0x1044 0x20>;
++						dma-coherent;
++					};
++
++					compute-cb@5 {
++						compatible = "qcom,fastrpc-compute-cb";
++						reg = <5>;
++						iommus = <&apps_smmu 0x1005 0x80>,
++							 <&apps_smmu 0x1045 0x20>;
++						dma-coherent;
++					};
++
++					compute-cb@6 {
++						compatible = "qcom,fastrpc-compute-cb";
++						reg = <6>;
++						iommus = <&apps_smmu 0x1006 0x80>,
++							 <&apps_smmu 0x1046 0x20>;
++						dma-coherent;
++					};
++
++					compute-cb@7 {
++						compatible = "qcom,fastrpc-compute-cb";
++						reg = <7>;
++						iommus = <&apps_smmu 0x1007 0x40>,
++							 <&apps_smmu 0x1067 0x0>,
++							 <&apps_smmu 0x1087 0x0>;
++						dma-coherent;
++					};
++
++					compute-cb@8 {
++						compatible = "qcom,fastrpc-compute-cb";
++						reg = <8>;
++						iommus = <&apps_smmu 0x1008 0x80>,
++							 <&apps_smmu 0x1048 0x20>;
++						dma-coherent;
++					};
++				};
++			};
++		};
++
+ 		lpass_lpiaon_noc: interconnect@7400000 {
+ 			compatible = "qcom,sm8735-lpass-lpiaon-noc";
+ 			reg = <0x0 0x07400000 0x0 0x19080>;
+@@ -783,6 +970,56 @@ usb_1_hsphy: phy@88e3000 {
+ 			status = "disabled";
+ 		};
+ 
++		usb_1_qmpphy: phy@88e8000 {
++			compatible = "qcom,sm8735-qmp-usb3-dp-phy",
++				     "qcom,sm8650-qmp-usb3-dp-phy";
++			reg = <0x0 0x088e8000 0x0 0x3000>;
++
++			clocks = <&gcc GCC_USB3_PRIM_PHY_AUX_CLK>,
++				 <&tcsr TCSR_USB3_CLKREF_EN>,
++				 <&gcc GCC_USB3_PRIM_PHY_COM_AUX_CLK>,
++				 <&gcc GCC_USB3_PRIM_PHY_PIPE_CLK>;
++			clock-names = "aux",
++				      "ref",
++				      "com_aux",
++				      "usb3_pipe";
++
++			resets = <&gcc GCC_USB3_PHY_PRIM_BCR>,
++				 <&gcc GCC_USB3_DP_PHY_PRIM_BCR>;
++			reset-names = "phy",
++				      "common";
++
++			power-domains = <&gcc GCC_USB3_PHY_GDSC>;
++
++			#clock-cells = <1>;
++			#phy-cells = <1>;
++
++			mode-switch;
++			orientation-switch;
++
++			status = "disabled";
++
++			ports {
++				#address-cells = <1>;
++				#size-cells = <0>;
++
++				port@0 {
++					reg = <0>;
++
++					usb_1_qmpphy_out: endpoint {
++					};
++				};
++
++				port@1 {
++					reg = <1>;
++
++					usb_1_qmpphy_usb_ss_in: endpoint {
++						remote-endpoint = <&usb_1_dwc3_ss>;
++					};
++				};
++			};
++		};
++
+ 		usb_1: usb@a600000 {
+ 			compatible = "qcom,sm8650-dwc3", "qcom,snps-dwc3";
+ 			reg = <0x0 0x0a600000 0x0 0xfc100>;
+@@ -826,16 +1063,46 @@ &mc_virt SLAVE_EBI1 QCOM_ICC_TAG_ALWAYS>,
+ 			iommus = <&apps_smmu 0x40 0x0>;
+ 			dma-coherent;
+ 
++			snps,hird-threshold = /bits/ 8 <0x0>;
++			snps,usb2-gadget-lpm-disable;
+ 			snps,dis_u2_susphy_quirk;
+ 			snps,dis_enblslpm_quirk;
+-			snps,usb2-gadget-lpm-disable;
++			snps,dis-u1-entry-quirk;
++			snps,dis-u2-entry-quirk;
++			snps,is-utmi-l1-suspend;
++			snps,usb2-lpm-disable;
+ 			snps,has-lpm-erratum;
+-			snps,hird-threshold = /bits/ 8 <0x0>;
++			snps,resume-hs-terminations;
++			tx-fifo-resize;
+ 
+-			phys = <&usb_1_hsphy>;
+-			phy-names = "usb2-phy";
++			phys = <&usb_1_hsphy>,
++			       <&usb_1_qmpphy QMP_USB43DP_USB3_PHY>;
++			phy-names = "usb2-phy",
++				    "usb3-phy";
++
++			usb-role-switch;
+ 
+ 			status = "disabled";
++
++			ports {
++				#address-cells = <1>;
++				#size-cells = <0>;
++
++				port@0 {
++					reg = <0>;
++
++					usb_1_dwc3_hs: endpoint {
++					};
++				};
++
++				port@1 {
++					reg = <1>;
++
++					usb_1_dwc3_ss: endpoint {
++						remote-endpoint = <&usb_1_qmpphy_usb_ss_in>;
++					};
++				};
++			};
+ 		};
+ 
+ 		mdss: display-subsystem@ae00000 {
+@@ -1212,6 +1479,21 @@ pdc: interrupt-controller@b220000 {
+ 			interrupt-controller;
+ 		};
+ 
++		aoss_qmp: power-controller@c300000 {
++			compatible = "qcom,sm8735-aoss-qmp", "qcom,aoss-qmp";
++			reg = <0x0 0x0c300000 0x0 0x400>;
++
++			interrupt-parent = <&ipcc>;
++			interrupts-extended = <&ipcc IPCC_CLIENT_AOP
++						     IPCC_MPROC_SIGNAL_GLINK_QMP
++						     IRQ_TYPE_EDGE_RISING>;
++			mboxes = <&ipcc IPCC_CLIENT_AOP
++					IPCC_MPROC_SIGNAL_GLINK_QMP>;
++
++			#clock-cells = <0>;
++			#power-domain-cells = <1>;
++		};
++
+ 		spmi_bus: spmi@c400000 {
+ 			compatible = "qcom,spmi-pmic-arb";
+ 			reg = <0x0 0x0c400000 0x0 0x3000>,
+@@ -1265,6 +1547,30 @@ scl-pins {
+ 				};
+ 			};
+ 
++			qup_i2c3_data_clk: qup-i2c3-state {
++				sda-pins {
++					pins = "gpio60";
++					function = "qup1_se3_l0";
++					drive-strength = <2>;
++					bias-pull-up;
++				};
++
++				scl-pins {
++					pins = "gpio61";
++					function = "qup1_se3_l1";
++					drive-strength = <2>;
++					bias-pull-up;
++				};
++			};
++
++			usb_orientation_default: usb-orientation-default-state {
++				pins = "gpio122";
++				function = "gpio";
++				drive-strength = <2>;
++				bias-pull-down;
++				output-disable;
++			};
++
+ 			qup_spi4_data_clk: qup-spi4-data-clk-state {
+ 				miso-pins {
+ 					pins = "gpio16";
+diff --git a/drivers/phy/qualcomm/phy-qcom-qmp-combo.c b/drivers/phy/qualcomm/phy-qcom-qmp-combo.c
+index 2cd06f0c7..5f8659908 100644
+--- a/drivers/phy/qualcomm/phy-qcom-qmp-combo.c
++++ b/drivers/phy/qualcomm/phy-qcom-qmp-combo.c
+@@ -5999,6 +5999,10 @@ static const struct of_device_id qmp_combo_of_match_table[] = {
+ 		.compatible = "qcom,sm8650-qmp-usb3-dp-phy",
+ 		.data = &sm8650_usb3dpphy_cfg,
+ 	},
++	{
++		.compatible = "qcom,sm8735-qmp-usb3-dp-phy",
++		.data = &sm8650_usb3dpphy_cfg,
++	},
+ 	{
+ 		.compatible = "qcom,sm8750-qmp-usb3-dp-phy",
+ 		.data = &sm8750_usb3dpphy_cfg,
+diff --git a/drivers/power/supply/Kconfig b/drivers/power/supply/Kconfig
+index 3bbb688d9..d05d97585 100644
+--- a/drivers/power/supply/Kconfig
++++ b/drivers/power/supply/Kconfig
+@@ -278,6 +278,15 @@ config CHARGER_SC8541_KUNIT_TEST
+ 	  accessed and these tests are not part of the product kernel.
+ 	  Choose Y only in a dedicated KUnit build.
+ 
++config BATTERY_XIAOMI_QBG
++	tristate "Xiaomi ADSP QBG battery and MCA USB telemetry over PMIC GLINK"
++	depends on QCOM_PMIC_GLINK
++	select AUXILIARY_BUS
++	help
++	  Say Y here to read battery fuel-gauge telemetry from the PM7550BA QBG
++	  and USB charger telemetry from Xiaomi MCA firmware inside ADSP
++	  charger_pd (e.g. Xiaomi Pad 8 / yupei).
++
+ config CHARGER_XIAOMI_MCA
+ 	tristate "Xiaomi MCA charger firmware over PMIC GLINK"
+ 	depends on QCOM_PMIC_GLINK && REGULATOR
+diff --git a/drivers/power/supply/Makefile b/drivers/power/supply/Makefile
+index 3df32d79e..99cbea978 100644
+--- a/drivers/power/supply/Makefile
++++ b/drivers/power/supply/Makefile
+@@ -40,6 +40,7 @@ obj-$(CONFIG_BATTERY_PMU)	+= pmu_battery.o
+ obj-$(CONFIG_BATTERY_QCOM_BATTMGR)	+= qcom_battmgr.o
+ obj-$(CONFIG_BATTERY_QCOM_BATTMGR_ERHAI_KUNIT_TEST)	+= erhai_buck_test.o
+ obj-$(CONFIG_CHARGER_XIAOMI_MCA)	+= xiaomi_mca.o
++obj-$(CONFIG_BATTERY_XIAOMI_QBG)	+= xiaomi_qbg.o
+ obj-$(CONFIG_BATTERY_OLPC)	+= olpc_battery.o
+ obj-$(CONFIG_BATTERY_SAMSUNG_SDI)	+= samsung-sdi-battery.o
+ obj-$(CONFIG_BATTERY_S2MU005)	+= s2mu005-battery.o
+diff --git a/drivers/power/supply/xiaomi_qbg.c b/drivers/power/supply/xiaomi_qbg.c
+new file mode 100644
+index 000000000..b542713d0
+--- /dev/null
++++ b/drivers/power/supply/xiaomi_qbg.c
+@@ -0,0 +1,539 @@
++// SPDX-License-Identifier: GPL-2.0-only
++/*
++ * Xiaomi Pad 8 (yupei) ADSP QBG battery & MCA USB telemetry driver
++ * over Qualcomm PMIC GLINK.
++ *
++ * Unlike dual-cell BQ27Z561 boards (e.g. piano), yupei uses the PM7550BA
++ * Qualcomm Battery Gauge (QBG) inside ADSP charger_pd, exposed via Xiaomi
++ * MCA GLINK owner 0x8009 (PMIC_GLINK_OWNER_XIAOMI_QBG), while USB charger
++ * telemetry uses owner 0x800a (PMIC_GLINK_OWNER_BATTMGR).
++ */
++
++#include <linux/auxiliary_bus.h>
++#include <linux/completion.h>
++#include <linux/devm-helpers.h>
++#include <linux/module.h>
++#include <linux/mutex.h>
++#include <linux/of.h>
++#include <linux/power_supply.h>
++#include <linux/soc/qcom/pdr.h>
++#include <linux/soc/qcom/pmic_glink.h>
++#include <linux/spinlock.h>
++#include <linux/unaligned.h>
++#include <linux/units.h>
++#include <linux/workqueue.h>
++
++#define MCA_OPCODE_READ			1
++#define MCA_DATA_LEN			256
++#define MCA_REQUEST_TIMEOUT		msecs_to_jiffies(1000)
++
++/* Owner 0x8009 (PMIC_GLINK_OWNER_XIAOMI_QBG) property IDs */
++#define QBG_PROP_RSOC			0
++#define QBG_PROP_VOLTAGE		1
++#define QBG_PROP_CURRENT		2
++#define QBG_PROP_TEMP			3
++#define QBG_PROP_CYCLE_COUNT		4
++#define QBG_PROP_FCC			5
++#define QBG_PROP_RM			6
++#define QBG_PROP_DESIGN_CAP		12
++
++/* Owner 0x800a (PMIC_GLINK_OWNER_BATTMGR) MCA charger properties */
++#define MCA_PROP_CHGR_STATUS		0x2001
++#define MCA_PROP_CHARGE_CURRENT		0x2005
++#define MCA_PROP_INPUT_CURRENT_LIMIT	0x2008
++#define MCA_PROP_USB_ONLINE		0x20001
++#define MCA_PROP_USB_VOLTAGE_NOW	0x20002
++#define MCA_PROP_USB_CURRENT_NOW	0x20004
++#define MCA_PROP_USB_REAL_TYPE		0x2000c
++
++#define MCA_USB_REAL_TYPE_SDP		1
++#define MCA_USB_REAL_TYPE_CDP		2
++#define MCA_USB_REAL_TYPE_DCP		3
++#define MCA_USB_REAL_TYPE_FLOAT		4
++#define MCA_USB_REAL_TYPE_HVDCP2	5
++#define MCA_USB_REAL_TYPE_HVDCP3	6
++#define MCA_USB_REAL_TYPE_HVDCP3_B	7
++#define MCA_USB_REAL_TYPE_HVDCP3P5	8
++#define MCA_USB_REAL_TYPE_TYPEC		9
++#define MCA_USB_REAL_TYPE_PD		10
++#define MCA_USB_REAL_TYPE_PPS		11
++#define MCA_USB_REAL_TYPE_PD_VERIFY	12
++
++struct xiaomi_glink_request {
++	struct pmic_glink_hdr hdr;
++	__le32 property;
++	__le32 seq;
++	u8 data[MCA_DATA_LEN];
++};
++
++struct xiaomi_glink_reply {
++	struct pmic_glink_hdr hdr;
++	__le32 property;
++	__le32 retcode;
++	__le32 seq;
++	u8 data[MCA_DATA_LEN];
++};
++
++static_assert(sizeof(struct xiaomi_glink_request) == 276);
++static_assert(sizeof(struct xiaomi_glink_reply) == 280);
++
++struct xiaomi_glink_chan {
++	struct pmic_glink_client *client;
++	u32 owner;
++	struct mutex xfer_lock;
++	spinlock_t rx_lock;
++	struct completion ack;
++	bool service_up;
++	u32 seq;
++	u32 pending_prop;
++	u32 pending_seq;
++	bool waiting;
++	int rx_err;
++	u32 rx_val;
++};
++
++struct xiaomi_qbg {
++	struct device *dev;
++	struct xiaomi_glink_chan qbg;
++	struct xiaomi_glink_chan mca;
++	struct power_supply *bat_psy;
++	struct power_supply *usb_psy;
++	struct work_struct init_work;
++};
++
++static void xiaomi_chan_rx(struct xiaomi_glink_chan *ch, const void *data, size_t len)
++{
++	const struct pmic_glink_hdr *hdr = data;
++	const struct xiaomi_glink_reply *rep = data;
++	unsigned long flags;
++
++	if (len < sizeof(*hdr))
++		return;
++	if (le32_to_cpu(hdr->type) != PMIC_GLINK_REQ_RESP)
++		return;
++	if (len < sizeof(*rep))
++		return;
++
++	spin_lock_irqsave(&ch->rx_lock, flags);
++	if (ch->waiting &&
++	    le32_to_cpu(rep->property) == ch->pending_prop &&
++	    le32_to_cpu(rep->seq) == ch->pending_seq) {
++		u32 rc = le32_to_cpu(rep->retcode);
++
++		ch->rx_err = rc ? -EIO : 0;
++		ch->rx_val = get_unaligned_le32(rep->data);
++		ch->waiting = false;
++		complete(&ch->ack);
++	}
++	spin_unlock_irqrestore(&ch->rx_lock, flags);
++}
++
++static void xiaomi_qbg_callback(const void *data, size_t len, void *priv)
++{
++	struct xiaomi_qbg *xq = priv;
++
++	xiaomi_chan_rx(&xq->qbg, data, len);
++}
++
++static void xiaomi_mca_callback(const void *data, size_t len, void *priv)
++{
++	struct xiaomi_qbg *xq = priv;
++
++	xiaomi_chan_rx(&xq->mca, data, len);
++}
++
++static void xiaomi_qbg_pdr_notify(void *priv, int state)
++{
++	struct xiaomi_qbg *xq = priv;
++	bool up = (state == SERVREG_SERVICE_STATE_UP);
++	unsigned long flags;
++
++	spin_lock_irqsave(&xq->qbg.rx_lock, flags);
++	xq->qbg.service_up = up;
++	spin_unlock_irqrestore(&xq->qbg.rx_lock, flags);
++
++	if (up)
++		schedule_work(&xq->init_work);
++}
++
++static void xiaomi_mca_pdr_notify(void *priv, int state)
++{
++	struct xiaomi_qbg *xq = priv;
++	bool up = (state == SERVREG_SERVICE_STATE_UP);
++	unsigned long flags;
++
++	spin_lock_irqsave(&xq->mca.rx_lock, flags);
++	xq->mca.service_up = up;
++	spin_unlock_irqrestore(&xq->mca.rx_lock, flags);
++}
++
++static int xiaomi_chan_read_u32(struct xiaomi_glink_chan *ch, u32 prop, u32 *out)
++{
++	struct xiaomi_glink_request req = {};
++	unsigned long flags;
++	unsigned long left;
++	u32 seq;
++	int ret;
++
++	guard(mutex)(&ch->xfer_lock);
++
++	spin_lock_irqsave(&ch->rx_lock, flags);
++	if (!ch->service_up) {
++		spin_unlock_irqrestore(&ch->rx_lock, flags);
++		return -ENODATA;
++	}
++	seq = ++ch->seq;
++	ch->pending_prop = prop;
++	ch->pending_seq = seq;
++	ch->waiting = true;
++	ch->rx_err = -ETIMEDOUT;
++	reinit_completion(&ch->ack);
++	spin_unlock_irqrestore(&ch->rx_lock, flags);
++
++	req.hdr.owner = cpu_to_le32(ch->owner);
++	req.hdr.type = cpu_to_le32(PMIC_GLINK_REQ_RESP);
++	req.hdr.opcode = cpu_to_le32(MCA_OPCODE_READ);
++	req.property = cpu_to_le32(prop);
++	req.seq = cpu_to_le32(seq);
++
++	ret = pmic_glink_send(ch->client, &req, sizeof(req));
++	if (ret < 0) {
++		spin_lock_irqsave(&ch->rx_lock, flags);
++		ch->waiting = false;
++		spin_unlock_irqrestore(&ch->rx_lock, flags);
++		return ret;
++	}
++
++	left = wait_for_completion_timeout(&ch->ack, MCA_REQUEST_TIMEOUT);
++	spin_lock_irqsave(&ch->rx_lock, flags);
++	ch->waiting = false;
++	ret = left ? ch->rx_err : -ETIMEDOUT;
++	if (!ret)
++		*out = ch->rx_val;
++	spin_unlock_irqrestore(&ch->rx_lock, flags);
++
++	return ret;
++}
++
++static int xiaomi_qbg_usb_type(u32 real_type)
++{
++	switch (real_type) {
++	case MCA_USB_REAL_TYPE_SDP:
++		return POWER_SUPPLY_USB_TYPE_SDP;
++	case MCA_USB_REAL_TYPE_CDP:
++		return POWER_SUPPLY_USB_TYPE_CDP;
++	case MCA_USB_REAL_TYPE_DCP:
++	case MCA_USB_REAL_TYPE_HVDCP2:
++	case MCA_USB_REAL_TYPE_HVDCP3:
++	case MCA_USB_REAL_TYPE_HVDCP3_B:
++	case MCA_USB_REAL_TYPE_HVDCP3P5:
++		return POWER_SUPPLY_USB_TYPE_DCP;
++	case MCA_USB_REAL_TYPE_TYPEC:
++		return POWER_SUPPLY_USB_TYPE_C;
++	case MCA_USB_REAL_TYPE_PD:
++		return POWER_SUPPLY_USB_TYPE_PD;
++	case MCA_USB_REAL_TYPE_PPS:
++	case MCA_USB_REAL_TYPE_PD_VERIFY:
++		return POWER_SUPPLY_USB_TYPE_PD_PPS;
++	default:
++		return POWER_SUPPLY_USB_TYPE_UNKNOWN;
++	}
++}
++
++static int xiaomi_qbg_bat_get_property(struct power_supply *psy,
++				       enum power_supply_property psp,
++				       union power_supply_propval *val)
++{
++	struct xiaomi_qbg *xq = power_supply_get_drvdata(psy);
++	u32 raw;
++	int ret;
++
++	switch (psp) {
++	case POWER_SUPPLY_PROP_PRESENT:
++		val->intval = 1;
++		return 0;
++	case POWER_SUPPLY_PROP_HEALTH:
++		val->intval = POWER_SUPPLY_HEALTH_GOOD;
++		return 0;
++	case POWER_SUPPLY_PROP_TECHNOLOGY:
++		val->intval = POWER_SUPPLY_TECHNOLOGY_LIPO;
++		return 0;
++	case POWER_SUPPLY_PROP_MODEL_NAME:
++		val->strval = "P82_9200mah_45w";
++		return 0;
++	case POWER_SUPPLY_PROP_STATUS:
++		ret = xiaomi_chan_read_u32(&xq->mca, MCA_PROP_CHGR_STATUS, &raw);
++		if (ret) {
++			val->intval = POWER_SUPPLY_STATUS_UNKNOWN;
++			return 0;
++		}
++		if (raw <= POWER_SUPPLY_STATUS_FULL)
++			val->intval = raw;
++		else
++			val->intval = POWER_SUPPLY_STATUS_UNKNOWN;
++		return 0;
++	case POWER_SUPPLY_PROP_CAPACITY:
++		ret = xiaomi_chan_read_u32(&xq->qbg, QBG_PROP_RSOC, &raw);
++		if (ret)
++			return ret;
++		val->intval = clamp_val((s32)raw, 0, 100);
++		return 0;
++	case POWER_SUPPLY_PROP_VOLTAGE_NOW:
++		ret = xiaomi_chan_read_u32(&xq->qbg, QBG_PROP_VOLTAGE, &raw);
++		if (ret)
++			return ret;
++		/* QBG reports mV (e.g. 4150) or uV (>= 1000000) */
++		val->intval = raw < 100000 ? raw * MILLI : raw;
++		return 0;
++	case POWER_SUPPLY_PROP_CURRENT_NOW:
++		ret = xiaomi_chan_read_u32(&xq->qbg, QBG_PROP_CURRENT, &raw);
++		if (ret)
++			return ret;
++		/* QBG reports discharging current positive; Linux ABI is negative */
++		val->intval = -(s32)raw;
++		return 0;
++	case POWER_SUPPLY_PROP_TEMP:
++		ret = xiaomi_chan_read_u32(&xq->qbg, QBG_PROP_TEMP, &raw);
++		if (ret)
++			return ret;
++		val->intval = (s32)raw;
++		return 0;
++	case POWER_SUPPLY_PROP_CYCLE_COUNT:
++		ret = xiaomi_chan_read_u32(&xq->qbg, QBG_PROP_CYCLE_COUNT, &raw);
++		if (ret)
++			return ret;
++		val->intval = raw;
++		return 0;
++	case POWER_SUPPLY_PROP_CHARGE_COUNTER:
++		ret = xiaomi_chan_read_u32(&xq->qbg, QBG_PROP_RM, &raw);
++		if (ret)
++			return ret;
++		val->intval = raw < 100000 ? raw * MILLI : raw;
++		return 0;
++	case POWER_SUPPLY_PROP_CHARGE_FULL:
++		ret = xiaomi_chan_read_u32(&xq->qbg, QBG_PROP_FCC, &raw);
++		if (ret)
++			return ret;
++		val->intval = raw < 100000 ? raw * MILLI : raw;
++		return 0;
++	case POWER_SUPPLY_PROP_CHARGE_FULL_DESIGN:
++		ret = xiaomi_chan_read_u32(&xq->qbg, QBG_PROP_DESIGN_CAP, &raw);
++		if (ret)
++			return ret;
++		val->intval = raw < 100000 ? raw * MILLI : raw;
++		return 0;
++	default:
++		return -EINVAL;
++	}
++}
++
++static int xiaomi_qbg_usb_get_property(struct power_supply *psy,
++				       enum power_supply_property psp,
++				       union power_supply_propval *val)
++{
++	struct xiaomi_qbg *xq = power_supply_get_drvdata(psy);
++	u32 raw;
++	int ret;
++
++	switch (psp) {
++	case POWER_SUPPLY_PROP_ONLINE:
++		ret = xiaomi_chan_read_u32(&xq->mca, MCA_PROP_USB_ONLINE, &raw);
++		if (ret)
++			return ret;
++		val->intval = !!raw;
++		return 0;
++	case POWER_SUPPLY_PROP_VOLTAGE_NOW:
++		ret = xiaomi_chan_read_u32(&xq->mca, MCA_PROP_USB_VOLTAGE_NOW, &raw);
++		if (ret)
++			return ret;
++		val->intval = (s32)raw;
++		return 0;
++	case POWER_SUPPLY_PROP_CURRENT_NOW:
++		ret = xiaomi_chan_read_u32(&xq->mca, MCA_PROP_USB_CURRENT_NOW, &raw);
++		if (ret)
++			return ret;
++		val->intval = (s32)raw;
++		return 0;
++	case POWER_SUPPLY_PROP_INPUT_CURRENT_LIMIT:
++		ret = xiaomi_chan_read_u32(&xq->mca, MCA_PROP_INPUT_CURRENT_LIMIT, &raw);
++		if (ret)
++			return ret;
++		val->intval = raw * MILLI;
++		return 0;
++	case POWER_SUPPLY_PROP_CONSTANT_CHARGE_CURRENT:
++		ret = xiaomi_chan_read_u32(&xq->mca, MCA_PROP_CHARGE_CURRENT, &raw);
++		if (ret)
++			return ret;
++		val->intval = raw * MILLI;
++		return 0;
++	case POWER_SUPPLY_PROP_USB_TYPE:
++		ret = xiaomi_chan_read_u32(&xq->mca, MCA_PROP_USB_REAL_TYPE, &raw);
++		if (ret)
++			return ret;
++		val->intval = xiaomi_qbg_usb_type(raw);
++		return 0;
++	default:
++		return -EINVAL;
++	}
++}
++
++static const enum power_supply_property xiaomi_qbg_bat_props[] = {
++	POWER_SUPPLY_PROP_STATUS,
++	POWER_SUPPLY_PROP_HEALTH,
++	POWER_SUPPLY_PROP_PRESENT,
++	POWER_SUPPLY_PROP_TECHNOLOGY,
++	POWER_SUPPLY_PROP_CAPACITY,
++	POWER_SUPPLY_PROP_VOLTAGE_NOW,
++	POWER_SUPPLY_PROP_CURRENT_NOW,
++	POWER_SUPPLY_PROP_TEMP,
++	POWER_SUPPLY_PROP_CYCLE_COUNT,
++	POWER_SUPPLY_PROP_CHARGE_COUNTER,
++	POWER_SUPPLY_PROP_CHARGE_FULL,
++	POWER_SUPPLY_PROP_CHARGE_FULL_DESIGN,
++	POWER_SUPPLY_PROP_MODEL_NAME,
++};
++
++static const enum power_supply_property xiaomi_qbg_usb_props[] = {
++	POWER_SUPPLY_PROP_ONLINE,
++	POWER_SUPPLY_PROP_VOLTAGE_NOW,
++	POWER_SUPPLY_PROP_CURRENT_NOW,
++	POWER_SUPPLY_PROP_INPUT_CURRENT_LIMIT,
++	POWER_SUPPLY_PROP_CONSTANT_CHARGE_CURRENT,
++	POWER_SUPPLY_PROP_USB_TYPE,
++};
++
++static const struct power_supply_desc xiaomi_qbg_bat_desc = {
++	.name = "xiaomi-qbg-battery",
++	.type = POWER_SUPPLY_TYPE_BATTERY,
++	.properties = xiaomi_qbg_bat_props,
++	.num_properties = ARRAY_SIZE(xiaomi_qbg_bat_props),
++	.get_property = xiaomi_qbg_bat_get_property,
++};
++
++static const struct power_supply_desc xiaomi_qbg_usb_desc = {
++	.name = "xiaomi-mca-usb",
++	.type = POWER_SUPPLY_TYPE_USB,
++	.properties = xiaomi_qbg_usb_props,
++	.num_properties = ARRAY_SIZE(xiaomi_qbg_usb_props),
++	.get_property = xiaomi_qbg_usb_get_property,
++	.usb_types = BIT(POWER_SUPPLY_USB_TYPE_UNKNOWN) |
++		     BIT(POWER_SUPPLY_USB_TYPE_SDP) |
++		     BIT(POWER_SUPPLY_USB_TYPE_CDP) |
++		     BIT(POWER_SUPPLY_USB_TYPE_DCP) |
++		     BIT(POWER_SUPPLY_USB_TYPE_C) |
++		     BIT(POWER_SUPPLY_USB_TYPE_PD) |
++		     BIT(POWER_SUPPLY_USB_TYPE_PD_PPS),
++};
++
++static void xiaomi_qbg_init_work(struct work_struct *work)
++{
++	struct xiaomi_qbg *xq = container_of(work, struct xiaomi_qbg, init_work);
++	u32 soc = 0, vbat = 0, ibat = 0, temp = 0, rm = 0, fcc = 0, dc = 0, cyc = 0;
++	u32 online = 0, vbus = 0, ibus = 0, st = 0, rtype = 0;
++	int r_soc, r_vbat, r_usb;
++
++	r_soc = xiaomi_chan_read_u32(&xq->qbg, QBG_PROP_RSOC, &soc);
++	r_vbat = xiaomi_chan_read_u32(&xq->qbg, QBG_PROP_VOLTAGE, &vbat);
++	xiaomi_chan_read_u32(&xq->qbg, QBG_PROP_CURRENT, &ibat);
++	xiaomi_chan_read_u32(&xq->qbg, QBG_PROP_TEMP, &temp);
++	xiaomi_chan_read_u32(&xq->qbg, QBG_PROP_RM, &rm);
++	xiaomi_chan_read_u32(&xq->qbg, QBG_PROP_FCC, &fcc);
++	xiaomi_chan_read_u32(&xq->qbg, QBG_PROP_DESIGN_CAP, &dc);
++	xiaomi_chan_read_u32(&xq->qbg, QBG_PROP_CYCLE_COUNT, &cyc);
++
++	r_usb = xiaomi_chan_read_u32(&xq->mca, MCA_PROP_USB_ONLINE, &online);
++	xiaomi_chan_read_u32(&xq->mca, MCA_PROP_USB_VOLTAGE_NOW, &vbus);
++	xiaomi_chan_read_u32(&xq->mca, MCA_PROP_USB_CURRENT_NOW, &ibus);
++	xiaomi_chan_read_u32(&xq->mca, MCA_PROP_CHGR_STATUS, &st);
++	xiaomi_chan_read_u32(&xq->mca, MCA_PROP_USB_REAL_TYPE, &rtype);
++
++	dev_info(xq->dev,
++		 "QBG raw: soc=%u(%d) vbat=%u(%d) ibat=%d temp=%d rm=%u fcc=%u dc=%u cyc=%u | MCA raw: usb_on=%u(%d) vbus=%u ibus=%d status=%u type=%u\n",
++		 soc, r_soc, vbat, r_vbat, (s32)ibat, (s32)temp, rm, fcc, dc, cyc,
++		 online, r_usb, vbus, (s32)ibus, st, rtype);
++
++	if (xq->bat_psy)
++		power_supply_changed(xq->bat_psy);
++	if (xq->usb_psy)
++		power_supply_changed(xq->usb_psy);
++}
++
++static int xiaomi_qbg_init_chan(struct device *dev, struct xiaomi_glink_chan *ch,
++				u32 owner, void (*cb)(const void *, size_t, void *),
++				void (*pdr_cb)(void *, int), void *priv)
++{
++	int ret;
++
++	ch->owner = owner;
++	spin_lock_init(&ch->rx_lock);
++	init_completion(&ch->ack);
++	ret = devm_mutex_init(dev, &ch->xfer_lock);
++	if (ret)
++		return ret;
++
++	ch->client = devm_pmic_glink_client_alloc(dev, owner, cb, pdr_cb, priv);
++	return PTR_ERR_OR_ZERO(ch->client);
++}
++
++static int xiaomi_qbg_probe(struct auxiliary_device *adev,
++			    const struct auxiliary_device_id *id)
++{
++	struct power_supply_config psy_cfg = {};
++	struct device *dev = &adev->dev;
++	struct xiaomi_qbg *xq;
++	int ret;
++
++	xq = devm_kzalloc(dev, sizeof(*xq), GFP_KERNEL);
++	if (!xq)
++		return -ENOMEM;
++
++	xq->dev = dev;
++	dev_set_drvdata(dev, xq);
++
++	ret = devm_work_autocancel(dev, &xq->init_work, xiaomi_qbg_init_work);
++	if (ret)
++		return ret;
++
++	ret = xiaomi_qbg_init_chan(dev, &xq->qbg, PMIC_GLINK_OWNER_XIAOMI_QBG,
++				   xiaomi_qbg_callback, xiaomi_qbg_pdr_notify, xq);
++	if (ret)
++		return ret;
++
++	ret = xiaomi_qbg_init_chan(dev, &xq->mca, PMIC_GLINK_OWNER_BATTMGR,
++				   xiaomi_mca_callback, xiaomi_mca_pdr_notify, xq);
++	if (ret)
++		return ret;
++
++	psy_cfg.drv_data = xq;
++	psy_cfg.fwnode = dev_fwnode(dev);
++	xq->bat_psy = devm_power_supply_register(dev, &xiaomi_qbg_bat_desc, &psy_cfg);
++	if (IS_ERR(xq->bat_psy))
++		return dev_err_probe(dev, PTR_ERR(xq->bat_psy),
++				     "failed to register QBG battery power supply\n");
++
++	xq->usb_psy = devm_power_supply_register(dev, &xiaomi_qbg_usb_desc, &psy_cfg);
++	if (IS_ERR(xq->usb_psy))
++		return dev_err_probe(dev, PTR_ERR(xq->usb_psy),
++				     "failed to register MCA USB power supply\n");
++
++	pmic_glink_client_register(xq->qbg.client);
++	pmic_glink_client_register(xq->mca.client);
++
++	return 0;
++}
++
++static const struct auxiliary_device_id xiaomi_qbg_id_table[] = {
++	{ .name = "pmic_glink.xiaomi-qbg" },
++	{}
++};
++MODULE_DEVICE_TABLE(auxiliary, xiaomi_qbg_id_table);
++
++static struct auxiliary_driver xiaomi_qbg_driver = {
++	.name = "pmic_glink_xiaomi_qbg",
++	.probe = xiaomi_qbg_probe,
++	.id_table = xiaomi_qbg_id_table,
++};
++module_auxiliary_driver(xiaomi_qbg_driver);
++
++MODULE_DESCRIPTION("Xiaomi ADSP QBG battery and MCA USB power supply driver");
++MODULE_LICENSE("GPL");
+diff --git a/drivers/remoteproc/qcom_q6v5_pas.c b/drivers/remoteproc/qcom_q6v5_pas.c
+index c88985b3c..84e3fe37a 100644
+--- a/drivers/remoteproc/qcom_q6v5_pas.c
++++ b/drivers/remoteproc/qcom_q6v5_pas.c
+@@ -2187,6 +2187,7 @@ static const struct of_device_id qcom_pas_of_match[] = {
+ 	{ .compatible = "qcom,sm8650-adsp-pas", .data = &sm8550_adsp_resource },
+ 	{ .compatible = "qcom,sm8650-cdsp-pas", .data = &sm8650_cdsp_resource },
+ 	{ .compatible = "qcom,sm8650-mpss-pas", .data = &sm8650_mpss_resource },
++	{ .compatible = "qcom,sm8735-adsp-pas", .data = &sm8550_adsp_resource },
+ 	{ .compatible = "qcom,sm8750-mpss-pas", .data = &sm8750_mpss_resource },
+ 	{ .compatible = "qcom,sm8750-soccp-pas", .data = &sm8750_soccp_resource },
+ 	{ .compatible = "qcom,x1e80100-adsp-pas", .data = &x1e80100_adsp_resource },
+diff --git a/drivers/soc/qcom/pmic_glink.c b/drivers/soc/qcom/pmic_glink.c
+index 87d7d1ff7..6843a8367 100644
+--- a/drivers/soc/qcom/pmic_glink.c
++++ b/drivers/soc/qcom/pmic_glink.c
+@@ -31,6 +31,7 @@ enum {
+ 	PMIC_GLINK_CLIENT_ALTMODE,
+ 	PMIC_GLINK_CLIENT_UCSI,
+ 	PMIC_GLINK_CLIENT_XIAOMI_MCA,
++	PMIC_GLINK_CLIENT_XIAOMI_QBG,
+ };
+ 
+ struct pmic_glink_data {
+@@ -51,6 +52,7 @@ struct pmic_glink {
+ 	struct auxiliary_device ps_aux;
+ 	struct auxiliary_device ucsi_aux;
+ 	struct auxiliary_device xiaomi_mca_aux;
++	struct auxiliary_device xiaomi_qbg_aux;
+ 
+ 	/* serializing client_state, service_state and pdr_state updates */
+ 	struct mutex state_lock;
+@@ -641,6 +643,11 @@ static int pmic_glink_probe(struct platform_device *pdev)
+ 		if (ret)
+ 			goto out_release_ps_aux;
+ 	}
++	if (pg->data->client_mask & BIT(PMIC_GLINK_CLIENT_XIAOMI_QBG)) {
++		ret = pmic_glink_add_aux_device(pg, &pg->xiaomi_qbg_aux, "xiaomi-qbg");
++		if (ret)
++			goto out_release_xiaomi_mca_aux;
++	}
+ 
+ 	if (pg->data->charger_pdr_service_name && pg->data->charger_pdr_service_path) {
+ 		service = pdr_add_lookup(pg->pdr, pg->data->charger_pdr_service_name,
+@@ -669,6 +676,9 @@ static int pmic_glink_probe(struct platform_device *pdev)
+ 	__pmic_glink = NULL;
+ 	mutex_unlock(&__pmic_glink_lock);
+ out_release_aux_devices:
++	if (pg->data->client_mask & BIT(PMIC_GLINK_CLIENT_XIAOMI_QBG))
++		pmic_glink_del_aux_device(pg, &pg->xiaomi_qbg_aux);
++out_release_xiaomi_mca_aux:
+ 	if (pg->data->client_mask & BIT(PMIC_GLINK_CLIENT_XIAOMI_MCA))
+ 		pmic_glink_del_aux_device(pg, &pg->xiaomi_mca_aux);
+ out_release_ps_aux:
+@@ -692,6 +702,8 @@ static void pmic_glink_remove(struct platform_device *pdev)
+ 
+ 	pdr_handle_release(pg->pdr);
+ 
++	if (pg->data->client_mask & BIT(PMIC_GLINK_CLIENT_XIAOMI_QBG))
++		pmic_glink_del_aux_device(pg, &pg->xiaomi_qbg_aux);
+ 	if (pg->data->client_mask & BIT(PMIC_GLINK_CLIENT_XIAOMI_MCA))
+ 		pmic_glink_del_aux_device(pg, &pg->xiaomi_mca_aux);
+ 	if (pg->data->client_mask & BIT(PMIC_GLINK_CLIENT_BATT))
+@@ -733,11 +745,20 @@ static const struct pmic_glink_data pmic_glink_xiaomi_mca_data = {
+ 	.charger_pdr_service_path = "msm/adsp/charger_pd",
+ };
+ 
++static const struct pmic_glink_data pmic_glink_xiaomi_qbg_data = {
++	.client_mask = BIT(PMIC_GLINK_CLIENT_ALTMODE) |
++		       BIT(PMIC_GLINK_CLIENT_UCSI) |
++		       BIT(PMIC_GLINK_CLIENT_XIAOMI_QBG),
++	.charger_pdr_service_name = "tms/servreg",
++	.charger_pdr_service_path = "msm/adsp/charger_pd",
++};
++
+ static const struct of_device_id pmic_glink_of_match[] = {
+ 	{ .compatible = "qcom,glymur-pmic-glink", .data = &pmic_glink_soccp_data },
+ 	{ .compatible = "qcom,kaanapali-pmic-glink", .data = &pmic_glink_soccp_data },
+ 	{ .compatible = "qcom,pmic-glink", .data = &pmic_glink_adsp_data },
+ 	{ .compatible = "xiaomi,piano-pmic-glink", .data = &pmic_glink_xiaomi_mca_data },
++	{ .compatible = "xiaomi,yupei-pmic-glink", .data = &pmic_glink_xiaomi_qbg_data },
+ 	{}
+ };
+ MODULE_DEVICE_TABLE(of, pmic_glink_of_match);
+diff --git a/drivers/soc/qcom/qcom_pd_mapper.c b/drivers/soc/qcom/qcom_pd_mapper.c
+index b90b9d576..99d86089a 100644
+--- a/drivers/soc/qcom/qcom_pd_mapper.c
++++ b/drivers/soc/qcom/qcom_pd_mapper.c
+@@ -662,9 +662,12 @@ static const struct of_device_id qcom_pdm_domains[] __maybe_unused = {
+ 	{ .compatible = "qcom,sm8450", .data = sm8350_domains, },
+ 	{ .compatible = "qcom,sm8550", .data = sm8550_domains, },
+ 	{ .compatible = "qcom,sm8650", .data = sm8550_domains, },
++	{ .compatible = "qcom,sm8735", .data = sm8550_domains, },
+ 	{ .compatible = "qcom,sm8750", .data = sm8550_domains, },
+-	/* ABL-booted SM8750 devices report the codename compatibles instead */
++	/* ABL-booted SM8750/SM8735 devices report the codename compatibles instead */
+ 	{ .compatible = "qcom,sun", .data = sm8550_domains, },
++	{ .compatible = "qcom,tuna", .data = sm8550_domains, },
++	{ .compatible = "xiaomi,yupei", .data = sm8550_domains, },
+ 	{ .compatible = "qcom,x1e80100", .data = x1e80100_domains, },
+ 	{ .compatible = "qcom,x1p42100", .data = x1e80100_domains, },
+ 	{},
+diff --git a/include/linux/soc/qcom/pmic_glink.h b/include/linux/soc/qcom/pmic_glink.h
+index 4723613d3..5ca91934e 100644
+--- a/include/linux/soc/qcom/pmic_glink.h
++++ b/include/linux/soc/qcom/pmic_glink.h
+@@ -67,6 +67,7 @@ pmic_glink_orientation_update(struct pmic_glink_orientation *state,
+ struct pmic_glink_orientation *
+ pmic_glink_get_orientation(struct pmic_glink_client *client, unsigned int port);
+ 
++#define PMIC_GLINK_OWNER_XIAOMI_QBG	32777
+ #define PMIC_GLINK_OWNER_BATTMGR	32778
+ #define PMIC_GLINK_OWNER_USBC		32779
+ #define PMIC_GLINK_OWNER_USBC_PAN	32780
+-- 
+2.43.0
+

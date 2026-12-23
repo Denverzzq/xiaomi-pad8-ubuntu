@@ -1,0 +1,692 @@
+From cc596a6a8c4999d7f9b38ac0dbff1a58b5bf223c Mon Sep 17 00:00:00 2001
+From: yupei-dev <yupei-dev@localhost>
+Date: Mon, 21 Dec 2026 19:26:16 +0800
+Subject: [PATCH] arm64: qcom: SM8735 (yupei) Stage 5a - QUPv3_2, WCN7750-BT,
+ WPSS remoteproc
+
+Enable shared QUPv3 Wrapper 2 infrastructure, integrated WCN7750 (Orne)
+Bluetooth HCI UART, and WPSS PAS remoteproc on Qualcomm SM8735P
+(Xiaomi Pad 8 / yupei):
+
+- SoC DTS (sm8735.dtsi):
+  - Add shared gpi_dma2@800000 and qupv3_2@8c0000 foundation for Stage 5
+    (uart14 SE6, i2c11 SE3, i2c15 SE7)
+  - Add uart14 (serial@898000, SE6, GIC_SPI 461, GCC_QUPV3_WRAP2_S6_CLK)
+    and qup_uart14_{cts,rts,tx,rx,rx_sleep} TLMM pin states (gpio40..43)
+  - Add smp2p-wpss (smem 617/616, IPCC 24/2, remote-pid 13) and
+    remoteproc_wpss@97000000 (qcom,sm8735-wpss-pas, wdog GIC_SPI 200,
+    wpss_mem, CX/MX power domains, glink-edge IPCC 24/0)
+- Board DTS (sm8735-xiaomi-yupei.dts):
+  - Add serial0 = &uart14 alias for qcom_geni_serial
+  - Add pmxr2230 smps1/2/3 and pm8550vs_g smps1/ldo2/ldo3 RPMh regulators
+  - Add pm8550vs_g@6 SPMI PMIC and GPIO4 bt_en pinctrl + TLMM gpio80 swctrl
+  - Enable gpi_dma2, qupv3_2, uart14 with qcom,wcn7750-bt child node
+    (3 Mbps, RPMH_RF_CLK1, 7 logical -> 5 physical rails) and
+    remoteproc_wpss (qcom/sm8735/yupei/wpss.mdt)
+  - Keep internal UFS (ufs@1d84000) disabled for RAM-only verification
+- Bluetooth drivers (btqca / hci_qca):
+  - Add QCA_WCN7750 / qcom,wcn7750-bt support (qca_send_patch_config_cmd,
+    qca/ornbtfw%02x.mbn with .tlv fallback, qca/ornnv%02x.bin, 7-rail
+    regulator table, WCN6750-class power/reset flow, no WCN7860 branch)
+- Remoteproc (qcom_q6v5_pas):
+  - Add qcom,sm8735-wpss-pas match using sc7280_wpss_resource
+
+Verified on Xiaomi Pad 8 (yupei) via RAM-only fastboot boot:
+- hci0 downloads qca/ornbtfw10.mbn + qca/ornnv10.bin (BT 6.0 / lmp_subver
+  0x8441) cleanly; LE Extended Scan captures 297 adverts / 42 BLE peers in 3s
+- WPSS boots to running in ~122 ms with zero crash/wdog; QRTR enumerates
+  5 WPSS services including WLFW (0x45) with live QMI IND_REGISTER success
+---
+ .../boot/dts/qcom/sm8735-xiaomi-yupei.dts     | 122 ++++++++++++
+ arch/arm64/boot/dts/qcom/sm8735.dtsi          | 180 ++++++++++++++++++
+ drivers/bluetooth/btqca.c                     |  24 ++-
+ drivers/bluetooth/btqca.h                     |   1 +
+ drivers/bluetooth/hci_qca.c                   |  38 +++-
+ drivers/remoteproc/qcom_q6v5_pas.c            |   1 +
+ 6 files changed, 363 insertions(+), 3 deletions(-)
+
+diff --git a/arch/arm64/boot/dts/qcom/sm8735-xiaomi-yupei.dts b/arch/arm64/boot/dts/qcom/sm8735-xiaomi-yupei.dts
+index a772ea8a9..75c174020 100644
+--- a/arch/arm64/boot/dts/qcom/sm8735-xiaomi-yupei.dts
++++ b/arch/arm64/boot/dts/qcom/sm8735-xiaomi-yupei.dts
+@@ -31,6 +31,10 @@ / {
+ 	xiaomi,mainline-model = YUPEI_MODEL;
+ 	xiaomi,mainline-compatible = YUPEI_COMPATIBLE;
+ 
++	aliases {
++		serial0 = &uart14;
++	};
++
+ 	chosen {
+ 		framebuffer {
+ 			compatible = "simple-framebuffer";
+@@ -183,6 +187,27 @@ regulators-0 {
+ 		compatible = "qcom,pmxr2230-rpmh-regulators";
+ 		qcom,pmic-id = "b";
+ 
++		vreg_s1b_1p8: smps1 {
++			regulator-name = "vreg_s1b_1p8";
++			regulator-min-microvolt = <1840000>;
++			regulator-max-microvolt = <2104000>;
++			regulator-initial-mode = <RPMH_REGULATOR_MODE_HPM>;
++		};
++
++		vreg_s2b_1p2: smps2 {
++			regulator-name = "vreg_s2b_1p2";
++			regulator-min-microvolt = <1240000>;
++			regulator-max-microvolt = <1408000>;
++			regulator-initial-mode = <RPMH_REGULATOR_MODE_HPM>;
++		};
++
++		vreg_s3b_0p9: smps3 {
++			regulator-name = "vreg_s3b_0p9";
++			regulator-min-microvolt = <864000>;
++			regulator-max-microvolt = <1040000>;
++			regulator-initial-mode = <RPMH_REGULATOR_MODE_HPM>;
++		};
++
+ 		vreg_l2b_0p88: ldo2 {
+ 			regulator-name = "vreg_l2b_0p88";
+ 			regulator-boot-on;
+@@ -276,6 +301,33 @@ vreg_l3f_1p2: ldo3 {
+ 			regulator-initial-mode = <RPMH_REGULATOR_MODE_HPM>;
+ 		};
+ 	};
++
++	regulators-2 {
++		compatible = "qcom,pm8550vs-rpmh-regulators";
++		qcom,pmic-id = "g";
++
++		vreg_s1g_2p2: smps1 {
++			regulator-name = "vreg_s1g_2p2";
++			regulator-min-microvolt = <2156000>;
++			regulator-max-microvolt = <2400000>;
++			regulator-initial-mode = <RPMH_REGULATOR_MODE_HPM>;
++		};
++
++		vreg_l2g_1p2: ldo2 {
++			regulator-name = "vreg_l2g_1p2";
++			regulator-min-microvolt = <1200000>;
++			regulator-max-microvolt = <1200000>;
++			regulator-initial-mode = <RPMH_REGULATOR_MODE_HPM>;
++			regulator-always-on;
++		};
++
++		vreg_l3g_1p8: ldo3 {
++			regulator-name = "vreg_l3g_1p8";
++			regulator-min-microvolt = <1800000>;
++			regulator-max-microvolt = <1800000>;
++			regulator-initial-mode = <RPMH_REGULATOR_MODE_HPM>;
++		};
++	};
+ };
+ 
+ &spmi_bus {
+@@ -295,6 +347,31 @@ pmxr2230_gpios: gpio@8800 {
+ 			#interrupt-cells = <2>;
+ 		};
+ 	};
++
++	pm8550vs_g: pmic@6 {
++		compatible = "qcom,pm8550vs", "qcom,spmi-pmic";
++		reg = <6 SPMI_USID>;
++		#address-cells = <1>;
++		#size-cells = <0>;
++
++		pm8550vs_g_gpios: gpio@8800 {
++			compatible = "qcom,pm8550vs-gpio", "qcom,spmi-gpio";
++			reg = <0x8800>;
++			gpio-controller;
++			gpio-ranges = <&pm8550vs_g_gpios 0 0 6>;
++			#gpio-cells = <2>;
++			interrupt-controller;
++			#interrupt-cells = <2>;
++
++			bt_en_default: bt-en-default-state {
++				pins = "gpio4";
++				function = "normal";
++				output-low;
++				power-source = <1>;
++				bias-disable;
++			};
++		};
++	};
+ };
+ 
+ &pm7550ba_eusb2_repeater {
+@@ -331,6 +408,40 @@ &usb_1_dwc3_hs {
+ 	remote-endpoint = <&pmic_glink_con_hs>;
+ };
+ 
++&gpi_dma2 {
++	status = "okay";
++};
++
++&qupv3_2 {
++	status = "okay";
++};
++
++&uart14 {
++	status = "okay";
++
++	bluetooth: bluetooth {
++		compatible = "qcom,wcn7750-bt";
++
++		pinctrl-0 = <&bt_en_default>, <&bt_sw_ctrl_default>;
++		pinctrl-names = "default";
++
++		enable-gpios = <&pm8550vs_g_gpios 4 GPIO_ACTIVE_HIGH>;
++		swctrl-gpios = <&tlmm 80 GPIO_ACTIVE_HIGH>;
++
++		clocks = <&rpmhcc RPMH_RF_CLK1>;
++
++		vddio-supply = <&vreg_l3g_1p8>;
++		vddaon-supply = <&vreg_s3b_0p9>;
++		vddrfacmn-supply = <&vreg_s3b_0p9>;
++		vdddig-supply = <&vreg_s3b_0p9>;
++		vddrfa1-supply = <&vreg_s1b_1p8>;
++		vddrfa2-supply = <&vreg_s2b_1p2>;
++		vddipa2p2-supply = <&vreg_s1g_2p2>;
++
++		max-speed = <3000000>;
++	};
++};
++
+ &gpi_dma1 {
+ 	status = "okay";
+ };
+@@ -553,6 +664,11 @@ &remoteproc_adsp {
+ 	status = "okay";
+ };
+ 
++&remoteproc_wpss {
++	firmware-name = "qcom/sm8735/yupei/wpss.mdt";
++	status = "okay";
++};
++
+ &ufs_mem_phy {
+ 	vdda-phy-supply = <&vreg_l1f_0p91>;
+ 	vdda-pll-supply = <&vreg_l4b_1p2>;
+@@ -576,6 +692,12 @@ &tlmm {
+ 	 */
+ 	gpio-reserved-ranges = <4 4>, <54 1>, <82 2>, <111 2>;
+ 
++	bt_sw_ctrl_default: bt-sw-ctrl-default-state {
++		pins = "gpio80";
++		function = "gpio";
++		bias-pull-down;
++	};
++
+ 	panel_reset_active: panel-reset-active-state {
+ 		pins = "gpio14";
+ 		function = "gpio";
+diff --git a/arch/arm64/boot/dts/qcom/sm8735.dtsi b/arch/arm64/boot/dts/qcom/sm8735.dtsi
+index b3e3eab83..d7ac11471 100644
+--- a/arch/arm64/boot/dts/qcom/sm8735.dtsi
++++ b/arch/arm64/boot/dts/qcom/sm8735.dtsi
+@@ -412,6 +412,31 @@ smp2p_adsp_in: slave-kernel {
+ 		};
+ 	};
+ 
++	smp2p-wpss {
++		compatible = "qcom,smp2p";
++
++		interrupts-extended = <&ipcc IPCC_CLIENT_WPSS
++					     IPCC_MPROC_SIGNAL_SMP2P
++					     IRQ_TYPE_EDGE_RISING>;
++		mboxes = <&ipcc IPCC_CLIENT_WPSS
++				IPCC_MPROC_SIGNAL_SMP2P>;
++
++		qcom,smem = <617>, <616>;
++		qcom,local-pid = <0>;
++		qcom,remote-pid = <13>;
++
++		smp2p_wpss_out: master-kernel {
++			qcom,entry-name = "master-kernel";
++			#qcom,smem-state-cells = <1>;
++		};
++
++		smp2p_wpss_in: slave-kernel {
++			qcom,entry-name = "slave-kernel";
++			interrupt-controller;
++			#interrupt-cells = <2>;
++		};
++	};
++
+ 	soc: soc@0 {
+ 		compatible = "simple-bus";
+ 		#address-cells = <2>;
+@@ -454,6 +479,80 @@ ipcc: mailbox@406000 {
+ 			#mbox-cells = <2>;
+ 		};
+ 
++		gpi_dma2: dma-controller@800000 {
++			compatible = "qcom,sm8750-gpi-dma", "qcom,sm6350-gpi-dma";
++			reg = <0x0 0x00800000 0x0 0x60000>;
++
++			interrupts = <GIC_SPI 588 IRQ_TYPE_LEVEL_HIGH>,
++				     <GIC_SPI 589 IRQ_TYPE_LEVEL_HIGH>,
++				     <GIC_SPI 590 IRQ_TYPE_LEVEL_HIGH>,
++				     <GIC_SPI 591 IRQ_TYPE_LEVEL_HIGH>,
++				     <GIC_SPI 592 IRQ_TYPE_LEVEL_HIGH>,
++				     <GIC_SPI 593 IRQ_TYPE_LEVEL_HIGH>,
++				     <GIC_SPI 594 IRQ_TYPE_LEVEL_HIGH>,
++				     <GIC_SPI 595 IRQ_TYPE_LEVEL_HIGH>,
++				     <GIC_SPI 596 IRQ_TYPE_LEVEL_HIGH>,
++				     <GIC_SPI 597 IRQ_TYPE_LEVEL_HIGH>,
++				     <GIC_SPI 598 IRQ_TYPE_LEVEL_HIGH>,
++				     <GIC_SPI 599 IRQ_TYPE_LEVEL_HIGH>;
++
++			dma-channels = <12>;
++			dma-channel-mask = <0x1e>;
++			#dma-cells = <3>;
++
++			iommus = <&apps_smmu 0x436 0x0>;
++			dma-coherent;
++
++			status = "disabled";
++		};
++
++		qupv3_2: geniqup@8c0000 {
++			compatible = "qcom,geni-se-qup";
++			reg = <0x0 0x008c0000 0x0 0x2000>;
++
++			clocks = <&gcc GCC_QUPV3_WRAP_2_M_AHB_CLK>,
++				 <&gcc GCC_QUPV3_WRAP_2_S_AHB_CLK>;
++			clock-names = "m-ahb",
++				      "s-ahb";
++
++			iommus = <&apps_smmu 0x423 0x0>;
++			dma-coherent;
++
++			#address-cells = <2>;
++			#size-cells = <2>;
++			ranges;
++
++			status = "disabled";
++
++			uart14: serial@898000 {
++				compatible = "qcom,geni-uart";
++				reg = <0x0 0x00898000 0x0 0x4000>;
++
++				interrupts = <GIC_SPI 461 IRQ_TYPE_LEVEL_HIGH>;
++
++				clocks = <&gcc GCC_QUPV3_WRAP2_S6_CLK>;
++				clock-names = "se";
++
++				interconnects = <&clk_virt MASTER_QUP_CORE_2 QCOM_ICC_TAG_ALWAYS
++						 &clk_virt SLAVE_QUP_CORE_2 QCOM_ICC_TAG_ALWAYS>,
++						<&gem_noc MASTER_APPSS_PROC QCOM_ICC_TAG_ALWAYS
++						 &config_noc SLAVE_QUP_2 QCOM_ICC_TAG_ALWAYS>,
++						<&aggre2_noc MASTER_QUP_2 QCOM_ICC_TAG_ALWAYS
++						 &mc_virt SLAVE_EBI1 QCOM_ICC_TAG_ALWAYS>;
++				interconnect-names = "qup-core",
++						     "qup-config",
++						     "qup-memory";
++
++				pinctrl-0 = <&qup_uart14_cts>, <&qup_uart14_rts>,
++					    <&qup_uart14_tx>, <&qup_uart14_rx>;
++				pinctrl-1 = <&qup_uart14_cts>, <&qup_uart14_rts>,
++					    <&qup_uart14_tx>, <&qup_uart14_rx_sleep>;
++				pinctrl-names = "default", "sleep";
++
++				status = "disabled";
++			};
++		};
++
+ 		gpi_dma1: dma-controller@a00000 {
+ 			compatible = "qcom,sm8750-gpi-dma", "qcom,sm6350-gpi-dma";
+ 			reg = <0x0 0x00a00000 0x0 0x60000>;
+@@ -1986,6 +2085,41 @@ scl-pins {
+ 					bias-pull-up;
+ 				};
+ 			};
++
++			qup_uart14_cts: qup-uart14-cts-state {
++				pins = "gpio40";
++				function = "qup2_se6_l0";
++				drive-strength = <2>;
++				bias-disable;
++			};
++
++			qup_uart14_rts: qup-uart14-rts-state {
++				pins = "gpio41";
++				function = "qup2_se6_l1";
++				drive-strength = <2>;
++				bias-pull-down;
++			};
++
++			qup_uart14_tx: qup-uart14-tx-state {
++				pins = "gpio42";
++				function = "qup2_se6_l2";
++				drive-strength = <2>;
++				bias-pull-up;
++			};
++
++			qup_uart14_rx: qup-uart14-rx-state {
++				pins = "gpio43";
++				function = "qup2_se6_l3";
++				drive-strength = <2>;
++				bias-disable;
++			};
++
++			qup_uart14_rx_sleep: qup-uart14-rx-sleep-state {
++				pins = "gpio43";
++				function = "gpio";
++				drive-strength = <2>;
++				bias-disable;
++			};
+ 		};
+ 
+ 		apps_smmu: iommu@15000000 {
+@@ -2238,6 +2372,52 @@ nsp_noc: interconnect@320c0000 {
+ 			qcom,bcm-voters = <&apps_bcm_voter>;
+ 			#interconnect-cells = <2>;
+ 		};
++
++		remoteproc_wpss: remoteproc@97000000 {
++			compatible = "qcom,sm8735-wpss-pas";
++			reg = <0x0 0x97000000 0x0 0x10000>;
++
++			interrupts-extended = <&intc GIC_SPI 200 IRQ_TYPE_EDGE_RISING>,
++					      <&smp2p_wpss_in 0 IRQ_TYPE_EDGE_RISING>,
++					      <&smp2p_wpss_in 1 IRQ_TYPE_EDGE_RISING>,
++					      <&smp2p_wpss_in 2 IRQ_TYPE_EDGE_RISING>,
++					      <&smp2p_wpss_in 3 IRQ_TYPE_EDGE_RISING>,
++					      <&smp2p_wpss_in 7 IRQ_TYPE_EDGE_RISING>;
++			interrupt-names = "wdog",
++					  "fatal",
++					  "ready",
++					  "handover",
++					  "stop-ack",
++					  "shutdown-ack";
++
++			clocks = <&rpmhcc RPMH_CXO_CLK>;
++			clock-names = "xo";
++
++			power-domains = <&rpmhpd RPMHPD_CX>,
++					<&rpmhpd RPMHPD_MX>;
++			power-domain-names = "cx",
++					     "mx";
++
++			memory-region = <&wpss_mem>;
++
++			qcom,qmp = <&aoss_qmp>;
++
++			qcom,smem-states = <&smp2p_wpss_out 0>;
++			qcom,smem-state-names = "stop";
++
++			status = "disabled";
++
++			glink-edge {
++				interrupts-extended = <&ipcc IPCC_CLIENT_WPSS
++							     IPCC_MPROC_SIGNAL_GLINK_QMP
++							     IRQ_TYPE_EDGE_RISING>;
++				mboxes = <&ipcc IPCC_CLIENT_WPSS
++						IPCC_MPROC_SIGNAL_GLINK_QMP>;
++
++				label = "wpss";
++				qcom,remote-pid = <13>;
++			};
++		};
+ 	};
+ 
+ 	timer {
+diff --git a/drivers/bluetooth/btqca.c b/drivers/bluetooth/btqca.c
+index 0c3755777..4e2e841e4 100644
+--- a/drivers/bluetooth/btqca.c
++++ b/drivers/bluetooth/btqca.c
+@@ -776,7 +776,7 @@ int qca_uart_setup(struct hci_dev *hdev, uint8_t baudrate,
+ 	else
+ 		rom_ver = ((soc_ver & 0x00000f00) >> 0x04) | (soc_ver & 0x0000000f);
+ 
+-	if (soc_type == QCA_WCN6750)
++	if (soc_type == QCA_WCN6750 || soc_type == QCA_WCN7750)
+ 		qca_send_patch_config_cmd(hdev);
+ 
+ 	/* Download rampatch file */
+@@ -832,6 +832,14 @@ int qca_uart_setup(struct hci_dev *hdev, uint8_t baudrate,
+ 			snprintf(config.fwname, sizeof(config.fwname),
+ 				 "qca/gngbtfw%02x.mbn", rom_ver);
+ 			break;
++		case QCA_WCN7750:
++			/* Choose mbn file by default. If mbn file is not found
++			 * then choose tlv file.
++			 */
++			config.type = ELF_TYPE_PATCH;
++			snprintf(config.fwname, sizeof(config.fwname),
++				 "qca/ornbtfw%02x.mbn", rom_ver);
++			break;
+ 		default:
+ 			snprintf(config.fwname, sizeof(config.fwname),
+ 				 "qca/rampatch_%08x.bin", soc_ver);
+@@ -850,6 +858,14 @@ int qca_uart_setup(struct hci_dev *hdev, uint8_t baudrate,
+ 			 "qca/msbtfw%02x.tlv", rom_ver);
+ 		bt_dev_info(hdev, "QCA Downloading %s", config.fwname);
+ 		err = qca_download_firmware(hdev, &config, soc_type, rom_ver);
++	} else if (err < 0 && !rampatch_name && soc_type == QCA_WCN7750) {
++		bt_dev_dbg(hdev, "QCA Failed to request file: %s (%d)",
++			   config.fwname, err);
++		config.type = TLV_TYPE_PATCH;
++		snprintf(config.fwname, sizeof(config.fwname),
++			 "qca/ornbtfw%02x.tlv", rom_ver);
++		bt_dev_info(hdev, "QCA Downloading %s", config.fwname);
++		err = qca_download_firmware(hdev, &config, soc_type, rom_ver);
+ 	} else if (err < 0 && !rampatch_name && soc_type == QCA_WCN6855) {
+ 		snprintf(config.fwname, sizeof(config.fwname),
+ 			 "qca/hpbtfw%02x.tlv", rom_ver);
+@@ -930,6 +946,10 @@ int qca_uart_setup(struct hci_dev *hdev, uint8_t baudrate,
+ 			qca_get_nvm_name_by_board(config.fwname, sizeof(config.fwname),
+ 				 "gngbtnv", soc_type, ver, rom_ver, boardid);
+ 			break;
++		case QCA_WCN7750:
++			snprintf(config.fwname, sizeof(config.fwname),
++				 "qca/ornnv%02x.bin", rom_ver);
++			break;
+ 		default:
+ 			snprintf(config.fwname, sizeof(config.fwname),
+ 				 "qca/nvm_%08x.bin", soc_ver);
+@@ -957,6 +977,7 @@ int qca_uart_setup(struct hci_dev *hdev, uint8_t baudrate,
+ 	case QCA_WCN6855:
+ 	case QCA_WCN7850:
+ 	case QCA_WCN7860:
++	case QCA_WCN7750:
+ 		err = qca_disable_soc_logging(hdev);
+ 		if (err < 0)
+ 			return err;
+@@ -995,6 +1016,7 @@ int qca_uart_setup(struct hci_dev *hdev, uint8_t baudrate,
+ 	case QCA_WCN6855:
+ 	case QCA_WCN7850:
+ 	case QCA_WCN7860:
++	case QCA_WCN7750:
+ 		/* get fw build info */
+ 		err = qca_read_fw_build_info(hdev);
+ 		if (err < 0)
+diff --git a/drivers/bluetooth/btqca.h b/drivers/bluetooth/btqca.h
+index 3fe18739e..00721ec28 100644
+--- a/drivers/bluetooth/btqca.h
++++ b/drivers/bluetooth/btqca.h
+@@ -159,6 +159,7 @@ enum qca_btsoc_type {
+ 	QCA_WCN6855,
+ 	QCA_WCN7850,
+ 	QCA_WCN7860,
++	QCA_WCN7750,
+ };
+ 
+ #if IS_ENABLED(CONFIG_BT_QCA)
+diff --git a/drivers/bluetooth/hci_qca.c b/drivers/bluetooth/hci_qca.c
+index fb6504670..8aa5fa7e8 100644
+--- a/drivers/bluetooth/hci_qca.c
++++ b/drivers/bluetooth/hci_qca.c
+@@ -628,6 +628,7 @@ static int qca_open(struct hci_uart *hu)
+ 		case QCA_WCN3991:
+ 		case QCA_WCN3998:
+ 		case QCA_WCN6750:
++		case QCA_WCN7750:
+ 			hu->init_speed = qcadev->init_speed;
+ 			break;
+ 
+@@ -1384,6 +1385,7 @@ static int qca_set_baudrate(struct hci_dev *hdev, uint8_t baudrate)
+ 	case QCA_WCN6855:
+ 	case QCA_WCN7850:
+ 	case QCA_WCN7860:
++	case QCA_WCN7750:
+ 		usleep_range(1000, 10000);
+ 		break;
+ 
+@@ -1502,6 +1504,7 @@ static int qca_check_speeds(struct hci_uart *hu)
+ 	case QCA_WCN6855:
+ 	case QCA_WCN7850:
+ 	case QCA_WCN7860:
++	case QCA_WCN7750:
+ 		if (!qca_get_speed(hu, QCA_INIT_SPEED) &&
+ 		    !qca_get_speed(hu, QCA_OPER_SPEED))
+ 			return -EINVAL;
+@@ -1546,6 +1549,7 @@ static int qca_set_speed(struct hci_uart *hu, enum qca_speed_type speed_type)
+ 		case QCA_WCN6855:
+ 		case QCA_WCN7850:
+ 		case QCA_WCN7860:
++		case QCA_WCN7750:
+ 			hci_uart_set_flow_control(hu, true);
+ 			break;
+ 
+@@ -1582,6 +1586,7 @@ static int qca_set_speed(struct hci_uart *hu, enum qca_speed_type speed_type)
+ 		case QCA_WCN6855:
+ 		case QCA_WCN7850:
+ 		case QCA_WCN7860:
++		case QCA_WCN7750:
+ 			hci_uart_set_flow_control(hu, false);
+ 			break;
+ 
+@@ -1899,6 +1904,7 @@ static int qca_power_on(struct hci_dev *hdev)
+ 	case QCA_WCN6855:
+ 	case QCA_WCN7850:
+ 	case QCA_WCN7860:
++	case QCA_WCN7750:
+ 		ret = qca_regulator_init(hu);
+ 		break;
+ 
+@@ -2002,6 +2008,10 @@ static int qca_setup(struct hci_uart *hu)
+ 		soc_name = "wcn7860";
+ 		break;
+ 
++	case QCA_WCN7750:
++		soc_name = "wcn7750";
++		break;
++
+ 	default:
+ 		soc_name = "ROME/QCA6390";
+ 	}
+@@ -2026,6 +2036,7 @@ static int qca_setup(struct hci_uart *hu)
+ 	case QCA_WCN6855:
+ 	case QCA_WCN7850:
+ 	case QCA_WCN7860:
++	case QCA_WCN7750:
+ 		if (qcadev && qcadev->bdaddr_property_broken)
+ 			hci_set_quirk(hdev, HCI_QUIRK_BDADDR_PROPERTY_BROKEN);
+ 
+@@ -2066,6 +2077,7 @@ static int qca_setup(struct hci_uart *hu)
+ 	case QCA_WCN6855:
+ 	case QCA_WCN7850:
+ 	case QCA_WCN7860:
++	case QCA_WCN7750:
+ 		break;
+ 
+ 	default:
+@@ -2281,6 +2293,21 @@ static const struct qca_device_data qca_soc_data_wcn7860 __maybe_unused = {
+ 			QCA_CAP_HFP_HW_OFFLOAD,
+ };
+ 
++static const struct qca_device_data qca_soc_data_wcn7750 __maybe_unused = {
++	.soc_type = QCA_WCN7750,
++	.vregs = (struct qca_vreg []) {
++		{ "vddio", 5000 },
++		{ "vddaon", 26000 },
++		{ "vddrfacmn", 12500 },
++		{ "vdddig", 126000 },
++		{ "vddrfa1", 302000 },
++		{ "vddrfa2", 257000 },
++		{ "vddipa2p2", 1700000 },
++	},
++	.num_vregs = 7,
++	.capabilities = QCA_CAP_WIDEBAND_SPEECH | QCA_CAP_VALID_LE_STATES,
++};
++
+ static void qca_power_off(struct hci_uart *hu)
+ {
+ 	struct qca_serdev *qcadev;
+@@ -2356,6 +2383,7 @@ static void qca_power_off(struct hci_uart *hu)
+ 
+ 	case QCA_WCN6750:
+ 	case QCA_WCN6855:
++	case QCA_WCN7750:
+ 		gpiod_set_value_cansleep(qcadev->bt_en, 0);
+ 		msleep(100);
+ 		qca_regulator_disable(qcadev);
+@@ -2512,6 +2540,7 @@ static int qca_serdev_probe(struct serdev_device *serdev)
+ 	case QCA_WCN6855:
+ 	case QCA_WCN7850:
+ 	case QCA_WCN7860:
++	case QCA_WCN7750:
+ 		qcadev->bt_power = devm_kzalloc_obj(&serdev->dev,
+ 						    struct qca_power);
+ 		if (!qcadev->bt_power)
+@@ -2531,6 +2560,7 @@ static int qca_serdev_probe(struct serdev_device *serdev)
+ 	case QCA_WCN6855:
+ 	case QCA_WCN7850:
+ 	case QCA_WCN7860:
++	case QCA_WCN7750:
+ 		if (!device_property_present(&serdev->dev, "enable-gpios")) {
+ 			/*
+ 			 * Backward compatibility with old DT sources. If the
+@@ -2576,7 +2606,8 @@ static int qca_serdev_probe(struct serdev_device *serdev)
+ 		if (!qcadev->bt_en &&
+ 		    (data->soc_type == QCA_WCN6750 ||
+ 		     data->soc_type == QCA_WCN6855 ||
+-		     data->soc_type == QCA_WCN7850))
++		     data->soc_type == QCA_WCN7850 ||
++		     data->soc_type == QCA_WCN7750))
+ 			power_ctrl_enabled = false;
+ 
+ 		qcadev->sw_ctrl = devm_gpiod_get_optional(&serdev->dev, "swctrl",
+@@ -2585,7 +2616,8 @@ static int qca_serdev_probe(struct serdev_device *serdev)
+ 		    (data->soc_type == QCA_WCN6750 ||
+ 		     data->soc_type == QCA_WCN6855 ||
+ 		     data->soc_type == QCA_WCN7850 ||
+-		     data->soc_type == QCA_WCN7860)) {
++		     data->soc_type == QCA_WCN7860 ||
++		     data->soc_type == QCA_WCN7750)) {
+ 			dev_err(&serdev->dev, "failed to acquire SW_CTRL gpio\n");
+ 			return PTR_ERR(qcadev->sw_ctrl);
+ 		}
+@@ -2671,6 +2703,7 @@ static void qca_serdev_remove(struct serdev_device *serdev)
+ 	case QCA_WCN6855:
+ 	case QCA_WCN7850:
+ 	case QCA_WCN7860:
++	case QCA_WCN7750:
+ 		if (power->vregs_on)
+ 			qca_power_off(&qcadev->serdev_hu);
+ 		break;
+@@ -2874,6 +2907,7 @@ static const struct of_device_id qca_bluetooth_of_match[] = {
+ 	{ .compatible = "qcom,wcn6855-bt", .data = &qca_soc_data_wcn6855},
+ 	{ .compatible = "qcom,wcn7850-bt", .data = &qca_soc_data_wcn7850},
+ 	{ .compatible = "qcom,wcn7860-bt", .data = &qca_soc_data_wcn7860},
++	{ .compatible = "qcom,wcn7750-bt", .data = &qca_soc_data_wcn7750},
+ 	{ /* sentinel */ }
+ };
+ MODULE_DEVICE_TABLE(of, qca_bluetooth_of_match);
+diff --git a/drivers/remoteproc/qcom_q6v5_pas.c b/drivers/remoteproc/qcom_q6v5_pas.c
+index 84e3fe37a..ae1499b31 100644
+--- a/drivers/remoteproc/qcom_q6v5_pas.c
++++ b/drivers/remoteproc/qcom_q6v5_pas.c
+@@ -2188,6 +2188,7 @@ static const struct of_device_id qcom_pas_of_match[] = {
+ 	{ .compatible = "qcom,sm8650-cdsp-pas", .data = &sm8650_cdsp_resource },
+ 	{ .compatible = "qcom,sm8650-mpss-pas", .data = &sm8650_mpss_resource },
+ 	{ .compatible = "qcom,sm8735-adsp-pas", .data = &sm8550_adsp_resource },
++	{ .compatible = "qcom,sm8735-wpss-pas", .data = &sc7280_wpss_resource },
+ 	{ .compatible = "qcom,sm8750-mpss-pas", .data = &sm8750_mpss_resource },
+ 	{ .compatible = "qcom,sm8750-soccp-pas", .data = &sm8750_soccp_resource },
+ 	{ .compatible = "qcom,x1e80100-adsp-pas", .data = &x1e80100_adsp_resource },
+-- 
+2.43.0
+

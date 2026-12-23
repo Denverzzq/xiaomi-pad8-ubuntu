@@ -1,0 +1,3948 @@
+From 7b986397773c9c30d86c267a190713ed00866cce Mon Sep 17 00:00:00 2001
+From: yupei-dev <yupei-dev@localhost>
+Date: Sun, 20 Dec 2026 20:30:30 +0800
+Subject: [PATCH] arm64: qcom: SM8735 (yupei) Stage 2a - icc-sm8735, pmxr2230,
+ SMMU/ITS, UFS 4.0 MCQ, QUPv3, KTZ8866, NT36532E, WN8030, keys
+
+---
+ arch/arm64/boot/dts/qcom/Makefile             |    1 +
+ .../qcom/sm8735-xiaomi-yupei-ufs-ro-diag.dts  |   13 +
+ .../boot/dts/qcom/sm8735-xiaomi-yupei.dts     |  241 +-
+ arch/arm64/boot/dts/qcom/sm8735.dtsi          |  603 ++++-
+ arch/arm64/configs/yupei-stage2-ro.config     |  176 ++
+ drivers/interconnect/qcom/Kconfig             |    9 +
+ drivers/interconnect/qcom/Makefile            |    2 +
+ drivers/interconnect/qcom/sm8735.c            | 2373 +++++++++++++++++
+ drivers/pinctrl/qcom/pinctrl-sm8735.c         |    2 +-
+ drivers/regulator/qcom-rpmh-regulator.c       |   34 +
+ .../interconnect/qcom,sm8735-rpmh.h           |  244 ++
+ 11 files changed, 3690 insertions(+), 8 deletions(-)
+ create mode 100644 arch/arm64/boot/dts/qcom/sm8735-xiaomi-yupei-ufs-ro-diag.dts
+ create mode 100644 arch/arm64/configs/yupei-stage2-ro.config
+ create mode 100644 drivers/interconnect/qcom/sm8735.c
+ create mode 100644 include/dt-bindings/interconnect/qcom,sm8735-rpmh.h
+
+diff --git a/arch/arm64/boot/dts/qcom/Makefile b/arch/arm64/boot/dts/qcom/Makefile
+index 32a9118fe..5c7232761 100644
+--- a/arch/arm64/boot/dts/qcom/Makefile
++++ b/arch/arm64/boot/dts/qcom/Makefile
+@@ -458,6 +458,7 @@ dtb-$(CONFIG_ARCH_QCOM)	+= sm8750-mtp.dtb
+ dtb-$(CONFIG_ARCH_QCOM)	+= sm8750-qrd.dtb
+ dtb-$(CONFIG_ARCH_QCOM)	+= sm8750-xiaomi-piano-desktop.dtb
+ dtb-$(CONFIG_ARCH_QCOM)	+= sm8735-xiaomi-yupei.dtb
++dtb-$(CONFIG_ARCH_QCOM)	+= sm8735-xiaomi-yupei-ufs-ro-diag.dtb
+ dtb-$(CONFIG_ARCH_QCOM)	+= sm8750-xiaomi-piano.dtb
+ dtb-$(CONFIG_ARCH_QCOM)	+= talos-evk.dtb
+ 
+diff --git a/arch/arm64/boot/dts/qcom/sm8735-xiaomi-yupei-ufs-ro-diag.dts b/arch/arm64/boot/dts/qcom/sm8735-xiaomi-yupei-ufs-ro-diag.dts
+new file mode 100644
+index 000000000..23043ba26
+--- /dev/null
++++ b/arch/arm64/boot/dts/qcom/sm8735-xiaomi-yupei-ufs-ro-diag.dts
+@@ -0,0 +1,13 @@
++// SPDX-License-Identifier: BSD-3-Clause
++/*
++ * Xiaomi Pad 8 (yupei) Stage 2a RAM-only read-only UFS identification DTB.
++ */
++#include "sm8735-xiaomi-yupei.dts"
++
++&ufs_mem_phy {
++	status = "okay";
++};
++
++&ufs_mem_hc {
++	status = "okay";
++};
+diff --git a/arch/arm64/boot/dts/qcom/sm8735-xiaomi-yupei.dts b/arch/arm64/boot/dts/qcom/sm8735-xiaomi-yupei.dts
+index dd5e6b8cb..cfc0c53aa 100644
+--- a/arch/arm64/boot/dts/qcom/sm8735-xiaomi-yupei.dts
++++ b/arch/arm64/boot/dts/qcom/sm8735-xiaomi-yupei.dts
+@@ -1,12 +1,16 @@
+ // SPDX-License-Identifier: BSD-3-Clause
+ /*
+- * Xiaomi Pad 8 (yupei / SM8735P) Stage 1 RAM diagnostic device tree.
+- * Provides ramoops (pstore), simple-framebuffer (3200x2136), and USB 2.0
+- * peripheral mode (NCM gadget) with zero internal storage writes.
++ * Xiaomi Pad 8 (yupei / SM8735P) board device tree.
++ * Keeps internal UFS disabled by default for RAM-only diagnostics;
++ * sm8735-xiaomi-yupei-ufs-ro-diag.dts enables UFS for supervised RO probing.
+  */
+ 
+ /dts-v1/;
+ 
++#include <dt-bindings/gpio/gpio.h>
++#include <dt-bindings/input/gpio-keys.h>
++#include <dt-bindings/input/input.h>
++#include <dt-bindings/spmi/spmi.h>
+ #include "sm8735.dtsi"
+ #include "pmk8550.dtsi"
+ #include "pm7550ba.dtsi"
+@@ -33,10 +37,51 @@ framebuffer {
+ 			memory-region = <&splash_mem>;
+ 			power-domains = <&rpmhpd RPMHPD_MMCX>;
+ 			required-opps = <&rpmhpd_opp_nom>;
++			interconnects = <&mmss_noc MASTER_MDP QCOM_ICC_TAG_ALWAYS
++					 &mc_virt SLAVE_EBI1 QCOM_ICC_TAG_ALWAYS>;
++			interconnect-names = "mdp0-mem";
++			operating-points-v2 = <&framebuffer_opp_table>;
+ 			width = <3200>;
+ 			height = <2136>;
+ 			stride = <(3200 * 4)>;
+ 			format = "x8r8g8b8";
++
++			framebuffer_opp_table: opp-table {
++				compatible = "operating-points-v2";
++
++				opp-0 {
++					opp-peak-kBps = <4257792>;
++					opp-avg-kBps = <3280896>;
++				};
++			};
++		};
++	};
++
++	gpio-keys {
++		compatible = "gpio-keys";
++
++		key-volume-up {
++			label = "Volume Up";
++			gpios = <&pmxr2230_gpios 6 GPIO_ACTIVE_LOW>;
++			linux,code = <KEY_VOLUMEUP>;
++			debounce-interval = <32>;
++			linux,can-disable;
++			wakeup-source;
++		};
++
++		switch-lid {
++			label = "Lid Switch";
++			gpios = <&tlmm 134 GPIO_ACTIVE_LOW>;
++			linux,input-type = <EV_SW>;
++			linux,code = <SW_LID>;
++			wakeup-source;
++		};
++
++		switch-table {
++			label = "Tablet Mode";
++			gpios = <&tlmm 46 GPIO_ACTIVE_LOW>;
++			linux,input-type = <EV_SW>;
++			linux,code = <SW_TABLET_MODE>;
+ 		};
+ 	};
+ 
+@@ -57,9 +102,18 @@ splash_mem: splash_region@fc800000 {
+ 
+ &apps_rsc {
+ 	regulators-0 {
+-		compatible = "qcom,pm8550-rpmh-regulators";
++		compatible = "qcom,pmxr2230-rpmh-regulators";
+ 		qcom,pmic-id = "b";
+ 
++		vreg_l2b_0p88: ldo2 {
++			regulator-name = "vreg_l2b_0p88";
++			regulator-boot-on;
++			regulator-always-on;
++			regulator-min-microvolt = <880000>;
++			regulator-max-microvolt = <925000>;
++			regulator-initial-mode = <RPMH_REGULATOR_MODE_HPM>;
++		};
++
+ 		vreg_l3b_0p88: ldo3 {
+ 			regulator-name = "vreg_l3b_0p88";
+ 			regulator-min-microvolt = <720000>;
+@@ -74,6 +128,15 @@ vreg_l4b_1p2: ldo4 {
+ 			regulator-initial-mode = <RPMH_REGULATOR_MODE_HPM>;
+ 		};
+ 
++		vreg_l5b_1p2: ldo5 {
++			regulator-name = "vreg_l5b_1p2";
++			regulator-boot-on;
++			regulator-always-on;
++			regulator-min-microvolt = <1200000>;
++			regulator-max-microvolt = <1200000>;
++			regulator-initial-mode = <RPMH_REGULATOR_MODE_LPM>;
++		};
++
+ 		vreg_l7b_1p8: ldo7 {
+ 			regulator-name = "vreg_l7b_1p8";
+ 			regulator-min-microvolt = <1800000>;
+@@ -81,12 +144,71 @@ vreg_l7b_1p8: ldo7 {
+ 			regulator-initial-mode = <RPMH_REGULATOR_MODE_HPM>;
+ 		};
+ 
++		vreg_l12b_2p5: ldo12 {
++			regulator-name = "vreg_l12b_2p5";
++			regulator-min-microvolt = <2400000>;
++			regulator-max-microvolt = <3300000>;
++			regulator-initial-mode = <RPMH_REGULATOR_MODE_HPM>;
++		};
++
+ 		vreg_l17b_3p0: ldo17 {
+ 			regulator-name = "vreg_l17b_3p0";
+ 			regulator-min-microvolt = <3000000>;
+ 			regulator-max-microvolt = <3200000>;
+ 			regulator-initial-mode = <RPMH_REGULATOR_MODE_HPM>;
+ 		};
++
++		vreg_l22b_3p2: ldo22 {
++			regulator-name = "vreg_l22b_3p2";
++			regulator-min-microvolt = <3200000>;
++			regulator-max-microvolt = <3200000>;
++			regulator-initial-mode = <RPMH_REGULATOR_MODE_HPM>;
++		};
++
++		vreg_l23b_1p8: ldo23 {
++			regulator-name = "vreg_l23b_1p8";
++			regulator-min-microvolt = <1800000>;
++			regulator-max-microvolt = <1800000>;
++			regulator-initial-mode = <RPMH_REGULATOR_MODE_HPM>;
++		};
++	};
++
++	regulators-1 {
++		compatible = "qcom,pm8550vs-rpmh-regulators";
++		qcom,pmic-id = "f";
++
++		vreg_l1f_0p91: ldo1 {
++			regulator-name = "vreg_l1f_0p91";
++			regulator-min-microvolt = <866000>;
++			regulator-max-microvolt = <958000>;
++			regulator-initial-mode = <RPMH_REGULATOR_MODE_HPM>;
++		};
++
++		vreg_l3f_1p2: ldo3 {
++			regulator-name = "vreg_l3f_1p2";
++			regulator-min-microvolt = <1200000>;
++			regulator-max-microvolt = <1200000>;
++			regulator-initial-mode = <RPMH_REGULATOR_MODE_HPM>;
++		};
++	};
++};
++
++&spmi_bus {
++	pmxr2230: pmic@1 {
++		compatible = "qcom,pm8550", "qcom,spmi-pmic";
++		reg = <1 SPMI_USID>;
++		#address-cells = <1>;
++		#size-cells = <0>;
++
++		pmxr2230_gpios: gpio@8800 {
++			compatible = "qcom,pm8550-gpio", "qcom,spmi-gpio";
++			reg = <0x8800>;
++			gpio-controller;
++			gpio-ranges = <&pmxr2230_gpios 0 0 12>;
++			#gpio-cells = <2>;
++			interrupt-controller;
++			#interrupt-cells = <2>;
++		};
+ 	};
+ };
+ 
+@@ -108,6 +230,101 @@ &usb_1 {
+ 	status = "okay";
+ };
+ 
++&gpi_dma1 {
++	status = "okay";
++};
++
++&qupv3_1 {
++	status = "okay";
++};
++
++/* Secondary KTZ8866 backlight (stock qupv3_se2_i2c, ktz8866,id = 1). */
++&i2c2 {
++	clock-frequency = <400000>;
++	status = "okay";
++
++	backlight_secondary: backlight@11 {
++		compatible = "kinetic,ktz8866";
++		reg = <0x11>;
++		kinetic,secondary;
++	};
++};
++
++/* Primary KTZ8866 backlight (stock qupv3_se6_i2c, ktz8866,id = 0, HWEN GPIO26). */
++&i2c6 {
++	clock-frequency = <400000>;
++	status = "okay";
++
++	backlight: backlight@11 {
++		compatible = "kinetic,ktz8866";
++		reg = <0x11>;
++		enable-gpios = <&tlmm 26 GPIO_ACTIVE_HIGH>;
++		current-num-sinks = <6>;
++		kinetic,secondary-backlight = <&backlight_secondary>;
++	};
++};
++
++/* Novatek NT36532E SPI THP touchscreen + stylus (stock qupv3_se4_spi). */
++&spi4 {
++	status = "okay";
++
++	touchscreen@0 {
++		compatible = "novatek,nt36532e";
++		reg = <0>;
++		spi-max-frequency = <19200000>;
++		interrupt-parent = <&tlmm>;
++		interrupts = <78 IRQ_TYPE_EDGE_RISING>;
++		novatek,lcd-id-gpios = <&tlmm 27 GPIO_ACTIVE_HIGH>;
++		firmware-name = "novatek/yupei/novatek_nt36532_yupei_fw_csot.bin",
++				"novatek/yupei/novatek_nt36532_yupei_fw_boe.bin";
++		status = "okay";
++	};
++};
++
++/* Nanosic WN8030 magnetic keyboard bridge (stock qupv3_se5_i2c). */
++&i2c5 {
++	clock-frequency = <1000000>;
++	status = "okay";
++
++	keyboard@4c {
++		compatible = "nanosic,wn8030-piano";
++		reg = <0x4c>;
++
++		interrupt-parent = <&tlmm>;
++		interrupts = <170 IRQ_TYPE_EDGE_RISING>;
++		status-gpios = <&tlmm 169 GPIO_ACTIVE_HIGH>;
++		data-gpios = <&tlmm 170 GPIO_ACTIVE_HIGH>;
++		reset-gpios = <&tlmm 189 GPIO_ACTIVE_LOW>;
++		sleep-gpios = <&tlmm 126 GPIO_ACTIVE_LOW>;
++		wakeup-source;
++
++		dvdd-supply = <&vreg_l22b_3p2>;
++		vddio-supply = <&vreg_l23b_1p8>;
++
++		firmware-name = "nanosic/yupei/MCU_Upgrade.bin";
++
++		pinctrl-0 = <&keyboard_default>;
++		pinctrl-names = "default";
++
++		status = "okay";
++	};
++};
++
++&ufs_mem_phy {
++	vdda-phy-supply = <&vreg_l1f_0p91>;
++	vdda-pll-supply = <&vreg_l4b_1p2>;
++	status = "disabled";
++};
++
++&ufs_mem_hc {
++	reset-gpios = <&tlmm 191 GPIO_ACTIVE_LOW>;
++	vcc-supply = <&vreg_l12b_2p5>;
++	vcc-max-microamp = <1200000>;
++	vccq-supply = <&vreg_l3f_1p2>;
++	vccq-max-microamp = <1200000>;
++	status = "disabled";
++};
++
+ &tlmm {
+ 	/*
+ 	 * TrustZone / XPU protected GPIOs from stock yupei DTBO fragment@126:
+@@ -115,4 +332,20 @@ &tlmm {
+ 	 * Accessing these triggers an immediate XPU violation -> PS_HOLD HARD_RESET.
+ 	 */
+ 	gpio-reserved-ranges = <4 4>, <54 1>, <82 2>, <111 2>;
++
++	keyboard_default: keyboard-default-state {
++		sleep-pins {
++			pins = "gpio126";
++			function = "gpio";
++			drive-strength = <2>;
++			bias-pull-down;
++		};
++
++		ctrl-pins {
++			pins = "gpio169", "gpio189";
++			function = "gpio";
++			drive-strength = <2>;
++			bias-disable;
++		};
++	};
+ };
+diff --git a/arch/arm64/boot/dts/qcom/sm8735.dtsi b/arch/arm64/boot/dts/qcom/sm8735.dtsi
+index 3b85196cc..ab2600274 100644
+--- a/arch/arm64/boot/dts/qcom/sm8735.dtsi
++++ b/arch/arm64/boot/dts/qcom/sm8735.dtsi
+@@ -1,13 +1,16 @@
+ // SPDX-License-Identifier: BSD-3-Clause
+ /*
+- * Minimal Qualcomm SM8735 (Tuna / TunaP) SoC device tree for Stage 1 bring-up.
+- * Register bases, IRQs, PDC ranges, and reserved-memory regions verified from
+- * stock TunaP base DTB (OS4.0.12.0.XPZCNXM).
++ * Qualcomm SM8735 (Tuna / TunaP) SoC device tree.
++ * Register bases, IRQs, PDC ranges, NoC addresses, and reserved-memory regions
++ * verified from stock TunaP base DTB (OS4.0.12.0.XPZCNXM).
+  */
+ 
+ #include <dt-bindings/clock/qcom,rpmh.h>
+ #include <dt-bindings/clock/qcom,sm8735-gcc.h>
+ #include <dt-bindings/clock/qcom,sm8750-tcsr.h>
++#include <dt-bindings/dma/qcom-gpi.h>
++#include <dt-bindings/interconnect/qcom,icc.h>
++#include <dt-bindings/interconnect/qcom,sm8735-rpmh.h>
+ #include <dt-bindings/interrupt-controller/arm-gic.h>
+ #include <dt-bindings/power/qcom,rpmhpd.h>
+ #include <dt-bindings/regulator/qcom,rpmh-regulator.h>
+@@ -126,6 +129,18 @@ scm: scm {
+ 		};
+ 	};
+ 
++	clk_virt: interconnect-0 {
++		compatible = "qcom,sm8735-clk-virt";
++		#interconnect-cells = <2>;
++		qcom,bcm-voters = <&apps_bcm_voter>;
++	};
++
++	mc_virt: interconnect-1 {
++		compatible = "qcom,sm8735-mc-virt";
++		#interconnect-cells = <2>;
++		qcom,bcm-voters = <&apps_bcm_voter>;
++	};
++
+ 	memory {
+ 		device_type = "memory";
+ 		/* Bootloader populates actual DRAM ranges. */
+@@ -388,6 +403,336 @@ gcc: clock-controller@100000 {
+ 			#power-domain-cells = <1>;
+ 		};
+ 
++		gpi_dma1: dma-controller@a00000 {
++			compatible = "qcom,sm8750-gpi-dma", "qcom,sm6350-gpi-dma";
++			reg = <0x0 0x00a00000 0x0 0x60000>;
++
++			interrupts = <GIC_SPI 279 IRQ_TYPE_LEVEL_HIGH>,
++				     <GIC_SPI 280 IRQ_TYPE_LEVEL_HIGH>,
++				     <GIC_SPI 281 IRQ_TYPE_LEVEL_HIGH>,
++				     <GIC_SPI 282 IRQ_TYPE_LEVEL_HIGH>,
++				     <GIC_SPI 283 IRQ_TYPE_LEVEL_HIGH>,
++				     <GIC_SPI 284 IRQ_TYPE_LEVEL_HIGH>,
++				     <GIC_SPI 293 IRQ_TYPE_LEVEL_HIGH>,
++				     <GIC_SPI 294 IRQ_TYPE_LEVEL_HIGH>,
++				     <GIC_SPI 295 IRQ_TYPE_LEVEL_HIGH>,
++				     <GIC_SPI 296 IRQ_TYPE_LEVEL_HIGH>,
++				     <GIC_SPI 297 IRQ_TYPE_LEVEL_HIGH>,
++				     <GIC_SPI 298 IRQ_TYPE_LEVEL_HIGH>;
++
++			dma-channels = <12>;
++			dma-channel-mask = <0x1e>;
++			#dma-cells = <3>;
++
++			iommus = <&apps_smmu 0xb6 0x0>;
++			dma-coherent;
++
++			status = "disabled";
++		};
++
++		qupv3_1: geniqup@ac0000 {
++			compatible = "qcom,geni-se-qup";
++			reg = <0x0 0x00ac0000 0x0 0x2000>;
++
++			clocks = <&gcc GCC_QUPV3_WRAP_1_M_AHB_CLK>,
++				 <&gcc GCC_QUPV3_WRAP_1_S_AHB_CLK>;
++			clock-names = "m-ahb",
++				      "s-ahb";
++
++			iommus = <&apps_smmu 0xa3 0x0>;
++			dma-coherent;
++
++			#address-cells = <2>;
++			#size-cells = <2>;
++			ranges;
++
++			status = "disabled";
++
++			i2c2: i2c@a88000 {
++				compatible = "qcom,geni-i2c";
++				reg = <0x0 0x00a88000 0x0 0x4000>;
++
++				interrupts = <GIC_SPI 355 IRQ_TYPE_LEVEL_HIGH>;
++
++				clocks = <&gcc GCC_QUPV3_WRAP1_S2_CLK>;
++				clock-names = "se";
++
++				interconnects = <&clk_virt MASTER_QUP_CORE_1 QCOM_ICC_TAG_ALWAYS
++						 &clk_virt SLAVE_QUP_CORE_1 QCOM_ICC_TAG_ALWAYS>,
++						<&gem_noc MASTER_APPSS_PROC QCOM_ICC_TAG_ALWAYS
++						 &config_noc SLAVE_QUP_1 QCOM_ICC_TAG_ALWAYS>,
++						<&aggre1_noc MASTER_QUP_1 QCOM_ICC_TAG_ALWAYS
++						 &mc_virt SLAVE_EBI1 QCOM_ICC_TAG_ALWAYS>;
++				interconnect-names = "qup-core",
++						     "qup-config",
++						     "qup-memory";
++
++				dmas = <&gpi_dma1 0 2 QCOM_GPI_I2C>,
++				       <&gpi_dma1 1 2 QCOM_GPI_I2C>;
++				dma-names = "tx",
++					    "rx";
++
++				pinctrl-0 = <&qup_i2c2_data_clk>;
++				pinctrl-names = "default";
++
++				#address-cells = <1>;
++				#size-cells = <0>;
++
++				status = "disabled";
++			};
++
++			spi4: spi@a90000 {
++				compatible = "qcom,geni-spi";
++				reg = <0x0 0x00a90000 0x0 0x4000>;
++
++				interrupts = <GIC_SPI 357 IRQ_TYPE_LEVEL_HIGH>;
++
++				clocks = <&gcc GCC_QUPV3_WRAP1_S4_CLK>;
++				clock-names = "se";
++
++				interconnects = <&clk_virt MASTER_QUP_CORE_1 QCOM_ICC_TAG_ALWAYS
++						 &clk_virt SLAVE_QUP_CORE_1 QCOM_ICC_TAG_ALWAYS>,
++						<&gem_noc MASTER_APPSS_PROC QCOM_ICC_TAG_ALWAYS
++						 &config_noc SLAVE_QUP_1 QCOM_ICC_TAG_ALWAYS>,
++						<&aggre1_noc MASTER_QUP_1 QCOM_ICC_TAG_ALWAYS
++						 &mc_virt SLAVE_EBI1 QCOM_ICC_TAG_ALWAYS>;
++				interconnect-names = "qup-core",
++						     "qup-config",
++						     "qup-memory";
++
++				dmas = <&gpi_dma1 0 4 QCOM_GPI_SPI>,
++				       <&gpi_dma1 1 4 QCOM_GPI_SPI>;
++				dma-names = "tx",
++					    "rx";
++
++				pinctrl-0 = <&qup_spi4_data_clk &qup_spi4_cs>;
++				pinctrl-names = "default";
++
++				#address-cells = <1>;
++				#size-cells = <0>;
++
++				status = "disabled";
++			};
++
++			i2c5: i2c@a94000 {
++				compatible = "qcom,geni-i2c";
++				reg = <0x0 0x00a94000 0x0 0x4000>;
++
++				interrupts = <GIC_SPI 358 IRQ_TYPE_LEVEL_HIGH>;
++
++				clocks = <&gcc GCC_QUPV3_WRAP1_S5_CLK>;
++				clock-names = "se";
++
++				interconnects = <&clk_virt MASTER_QUP_CORE_1 QCOM_ICC_TAG_ALWAYS
++						 &clk_virt SLAVE_QUP_CORE_1 QCOM_ICC_TAG_ALWAYS>,
++						<&gem_noc MASTER_APPSS_PROC QCOM_ICC_TAG_ALWAYS
++						 &config_noc SLAVE_QUP_1 QCOM_ICC_TAG_ALWAYS>,
++						<&aggre1_noc MASTER_QUP_1 QCOM_ICC_TAG_ALWAYS
++						 &mc_virt SLAVE_EBI1 QCOM_ICC_TAG_ALWAYS>;
++				interconnect-names = "qup-core",
++						     "qup-config",
++						     "qup-memory";
++
++				dmas = <&gpi_dma1 0 5 QCOM_GPI_I2C>,
++				       <&gpi_dma1 1 5 QCOM_GPI_I2C>;
++				dma-names = "tx",
++					    "rx";
++
++				pinctrl-0 = <&qup_i2c5_data_clk>;
++				pinctrl-names = "default";
++
++				#address-cells = <1>;
++				#size-cells = <0>;
++
++				status = "disabled";
++			};
++
++			i2c6: i2c@a98000 {
++				compatible = "qcom,geni-i2c";
++				reg = <0x0 0x00a98000 0x0 0x4000>;
++
++				interrupts = <GIC_SPI 363 IRQ_TYPE_LEVEL_HIGH>;
++
++				clocks = <&gcc GCC_QUPV3_WRAP1_S6_CLK>;
++				clock-names = "se";
++
++				interconnects = <&clk_virt MASTER_QUP_CORE_1 QCOM_ICC_TAG_ALWAYS
++						 &clk_virt SLAVE_QUP_CORE_1 QCOM_ICC_TAG_ALWAYS>,
++						<&gem_noc MASTER_APPSS_PROC QCOM_ICC_TAG_ALWAYS
++						 &config_noc SLAVE_QUP_1 QCOM_ICC_TAG_ALWAYS>,
++						<&aggre1_noc MASTER_QUP_1 QCOM_ICC_TAG_ALWAYS
++						 &mc_virt SLAVE_EBI1 QCOM_ICC_TAG_ALWAYS>;
++				interconnect-names = "qup-core",
++						     "qup-config",
++						     "qup-memory";
++
++				dmas = <&gpi_dma1 0 6 QCOM_GPI_I2C>,
++				       <&gpi_dma1 1 6 QCOM_GPI_I2C>;
++				dma-names = "tx",
++					    "rx";
++
++				pinctrl-0 = <&qup_i2c6_data_clk>;
++				pinctrl-names = "default";
++
++				#address-cells = <1>;
++				#size-cells = <0>;
++
++				status = "disabled";
++			};
++		};
++
++		cnoc_main: interconnect@1500000 {
++			compatible = "qcom,sm8735-cnoc-main";
++			reg = <0x0 0x01500000 0x0 0x16080>;
++			qcom,bcm-voters = <&apps_bcm_voter>;
++			#interconnect-cells = <2>;
++		};
++
++		config_noc: interconnect@1600000 {
++			compatible = "qcom,sm8735-config-noc";
++			reg = <0x0 0x01600000 0x0 0x9200>;
++			qcom,bcm-voters = <&apps_bcm_voter>;
++			#interconnect-cells = <2>;
++		};
++
++		system_noc: interconnect@1680000 {
++			compatible = "qcom,sm8735-system-noc";
++			reg = <0x0 0x01680000 0x0 0x1d080>;
++			qcom,bcm-voters = <&apps_bcm_voter>;
++			#interconnect-cells = <2>;
++		};
++
++		pcie_noc: interconnect@16c0000 {
++			compatible = "qcom,sm8735-pcie-anoc";
++			reg = <0x0 0x016c0000 0x0 0x11400>;
++			qcom,bcm-voters = <&apps_bcm_voter>;
++			#interconnect-cells = <2>;
++		};
++
++		aggre1_noc: interconnect@16e0000 {
++			compatible = "qcom,sm8735-aggre1-noc";
++			reg = <0x0 0x016e0000 0x0 0x16400>;
++			qcom,bcm-voters = <&apps_bcm_voter>;
++			#interconnect-cells = <2>;
++		};
++
++		aggre2_noc: interconnect@1700000 {
++			compatible = "qcom,sm8735-aggre2-noc";
++			reg = <0x0 0x01700000 0x0 0x1f400>;
++			qcom,bcm-voters = <&apps_bcm_voter>;
++			#interconnect-cells = <2>;
++		};
++
++		mmss_noc: interconnect@1780000 {
++			compatible = "qcom,sm8735-mmss-noc";
++			reg = <0x0 0x01780000 0x0 0x7d800>;
++			qcom,bcm-voters = <&apps_bcm_voter>;
++			#interconnect-cells = <2>;
++		};
++
++		ufs_mem_phy: phy@1d80000 {
++			compatible = "qcom,sm8650-qmp-ufs-phy";
++			reg = <0x0 0x01d80000 0x0 0x2000>;
++
++			clocks = <&rpmhcc RPMH_CXO_CLK>,
++				 <&gcc GCC_UFS_PHY_PHY_AUX_CLK>,
++				 <&tcsr TCSR_UFS_CLKREF_EN>;
++			clock-names = "ref",
++				      "ref_aux",
++				      "qref";
++
++			resets = <&ufs_mem_hc 0>;
++			reset-names = "ufsphy";
++
++			power-domains = <&gcc GCC_UFS_MEM_PHY_GDSC>;
++
++			#clock-cells = <1>;
++			#phy-cells = <0>;
++
++			status = "disabled";
++		};
++
++		ufs_mem_hc: ufs@1d84000 {
++			compatible = "qcom,sm8750-ufshc", "qcom,ufshc", "jedec,ufs-2.0";
++			reg = <0x0 0x01d84000 0x0 0x3000>,
++			      <0x0 0x01da0000 0x0 0x7000>;
++			reg-names = "std",
++				    "mcq";
++
++			interrupts = <GIC_SPI 265 IRQ_TYPE_LEVEL_HIGH>;
++
++			clocks = <&gcc GCC_UFS_PHY_AXI_CLK>,
++				 <&gcc GCC_AGGRE_UFS_PHY_AXI_CLK>,
++				 <&gcc GCC_UFS_PHY_AHB_CLK>,
++				 <&gcc GCC_UFS_PHY_UNIPRO_CORE_CLK>,
++				 <&rpmhcc RPMH_LN_BB_CLK3>,
++				 <&gcc GCC_UFS_PHY_TX_SYMBOL_0_CLK>,
++				 <&gcc GCC_UFS_PHY_RX_SYMBOL_0_CLK>,
++				 <&gcc GCC_UFS_PHY_RX_SYMBOL_1_CLK>;
++			clock-names = "core_clk",
++				      "bus_aggr_clk",
++				      "iface_clk",
++				      "core_clk_unipro",
++				      "ref_clk",
++				      "tx_lane0_sync_clk",
++				      "rx_lane0_sync_clk",
++				      "rx_lane1_sync_clk";
++
++			operating-points-v2 = <&ufs_opp_table>;
++
++			resets = <&gcc GCC_UFS_PHY_BCR>;
++			reset-names = "rst";
++
++			interconnects = <&aggre1_noc MASTER_UFS_MEM QCOM_ICC_TAG_ALWAYS
++					 &mc_virt SLAVE_EBI1 QCOM_ICC_TAG_ALWAYS>,
++					<&gem_noc MASTER_APPSS_PROC QCOM_ICC_TAG_ACTIVE_ONLY
++					 &config_noc SLAVE_UFS_MEM_CFG QCOM_ICC_TAG_ACTIVE_ONLY>;
++			interconnect-names = "ufs-ddr",
++					     "cpu-ufs";
++
++			power-domains = <&gcc GCC_UFS_PHY_GDSC>;
++			required-opps = <&rpmhpd_opp_nom>;
++
++			iommus = <&apps_smmu 0x60 0>;
++			dma-coherent;
++			msi-parent = <&gic_its 0x60>;
++
++			lanes-per-direction = <2>;
++			#reset-cells = <1>;
++			phys = <&ufs_mem_phy>;
++			phy-names = "ufsphy";
++
++			status = "disabled";
++
++			ufs_opp_table: opp-table {
++				compatible = "operating-points-v2";
++
++				opp-100000000 {
++					opp-hz = /bits/ 64 <100000000>,
++						 /bits/ 64 <0>,
++						 /bits/ 64 <0>,
++						 /bits/ 64 <100000000>,
++						 /bits/ 64 <0>,
++						 /bits/ 64 <0>,
++						 /bits/ 64 <0>,
++						 /bits/ 64 <0>;
++					required-opps = <&rpmhpd_opp_low_svs>;
++				};
++
++				opp-403000000 {
++					opp-hz = /bits/ 64 <403000000>,
++						 /bits/ 64 <0>,
++						 /bits/ 64 <0>,
++						 /bits/ 64 <403000000>,
++						 /bits/ 64 <0>,
++						 /bits/ 64 <0>,
++						 /bits/ 64 <0>,
++						 /bits/ 64 <0>;
++					required-opps = <&rpmhpd_opp_nom>;
++				};
++			};
++		};
++
+ 		tcsr_mutex: hwlock@1f40000 {
+ 			compatible = "qcom,tcsr-mutex";
+ 			reg = <0x0 0x01f40000 0x0 0x20000>;
+@@ -401,6 +746,27 @@ tcsr: clock-controller@1fbf000 {
+ 			#clock-cells = <1>;
+ 		};
+ 
++		lpass_lpiaon_noc: interconnect@7400000 {
++			compatible = "qcom,sm8735-lpass-lpiaon-noc";
++			reg = <0x0 0x07400000 0x0 0x19080>;
++			qcom,bcm-voters = <&apps_bcm_voter>;
++			#interconnect-cells = <2>;
++		};
++
++		lpass_lpicx_noc: interconnect@7420000 {
++			compatible = "qcom,sm8735-lpass-lpicx-noc";
++			reg = <0x0 0x07420000 0x0 0x44080>;
++			qcom,bcm-voters = <&apps_bcm_voter>;
++			#interconnect-cells = <2>;
++		};
++
++		lpass_ag_noc: interconnect@7e40000 {
++			compatible = "qcom,sm8735-lpass-ag-noc";
++			reg = <0x0 0x07e40000 0x0 0xe080>;
++			qcom,bcm-voters = <&apps_bcm_voter>;
++			#interconnect-cells = <2>;
++		};
++
+ 		usb_1_hsphy: phy@88e3000 {
+ 			compatible = "qcom,sm8650-snps-eusb2-phy",
+ 				     "qcom,sm8550-snps-eusb2-phy";
+@@ -449,6 +815,15 @@ usb_1: usb@a600000 {
+ 			resets = <&gcc GCC_USB30_PRIM_BCR>;
+ 			power-domains = <&gcc GCC_USB30_PRIM_GDSC>;
+ 
++			interconnects = <&aggre1_noc MASTER_USB3_0 QCOM_ICC_TAG_ALWAYS
++					 &mc_virt SLAVE_EBI1 QCOM_ICC_TAG_ALWAYS>,
++					<&gem_noc MASTER_APPSS_PROC QCOM_ICC_TAG_ACTIVE_ONLY
++					 &config_noc SLAVE_USB3_0 QCOM_ICC_TAG_ACTIVE_ONLY>;
++			interconnect-names = "usb-ddr", "apps-usb";
++
++			iommus = <&apps_smmu 0x40 0x0>;
++			dma-coherent;
++
+ 			snps,dis_u2_susphy_quirk;
+ 			snps,dis_enblslpm_quirk;
+ 			snps,usb2-gadget-lpm-disable;
+@@ -521,6 +896,207 @@ tlmm: pinctrl@f000000 {
+ 			#interrupt-cells = <2>;
+ 			gpio-ranges = <&tlmm 0 0 192>;
+ 			wakeup-parent = <&pdc>;
++
++			qup_i2c2_data_clk: qup-i2c2-state {
++				sda-pins {
++					pins = "gpio8";
++					function = "qup1_se2_l0";
++					drive-strength = <2>;
++					bias-pull-up;
++				};
++
++				scl-pins {
++					pins = "gpio9";
++					function = "qup1_se2_l1";
++					drive-strength = <2>;
++					bias-pull-up;
++				};
++			};
++
++			qup_spi4_data_clk: qup-spi4-data-clk-state {
++				miso-pins {
++					pins = "gpio16";
++					function = "qup1_se4_l0";
++					drive-strength = <6>;
++					bias-disable;
++				};
++
++				mosi-pins {
++					pins = "gpio17";
++					function = "qup1_se4_l1";
++					drive-strength = <6>;
++					bias-disable;
++				};
++
++				clk-pins {
++					pins = "gpio18";
++					function = "qup1_se4_l2";
++					drive-strength = <6>;
++					bias-disable;
++				};
++			};
++
++			qup_spi4_cs: qup-spi4-cs-state {
++				pins = "gpio19";
++				function = "qup1_se4_l3";
++				drive-strength = <6>;
++				bias-disable;
++			};
++
++			qup_i2c5_data_clk: qup-i2c5-state {
++				sda-pins {
++					pins = "gpio12";
++					function = "qup1_se5_l0";
++					drive-strength = <2>;
++					bias-disable;
++				};
++
++				scl-pins {
++					pins = "gpio13";
++					function = "qup1_se5_l1";
++					drive-strength = <2>;
++					bias-disable;
++				};
++			};
++
++			qup_i2c6_data_clk: qup-i2c6-state {
++				sda-pins {
++					pins = "gpio24";
++					function = "qup1_se6_l0";
++					drive-strength = <2>;
++					bias-pull-up;
++				};
++
++				scl-pins {
++					pins = "gpio25";
++					function = "qup1_se6_l1";
++					drive-strength = <2>;
++					bias-pull-up;
++				};
++			};
++		};
++
++		apps_smmu: iommu@15000000 {
++			compatible = "qcom,sm8750-smmu-500", "qcom,smmu-500", "arm,mmu-500";
++			reg = <0x0 0x15000000 0x0 0x100000>;
++
++			interrupts = <GIC_SPI 65 IRQ_TYPE_LEVEL_HIGH>,
++				     <GIC_SPI 97 IRQ_TYPE_LEVEL_HIGH>,
++				     <GIC_SPI 98 IRQ_TYPE_LEVEL_HIGH>,
++				     <GIC_SPI 99 IRQ_TYPE_LEVEL_HIGH>,
++				     <GIC_SPI 100 IRQ_TYPE_LEVEL_HIGH>,
++				     <GIC_SPI 101 IRQ_TYPE_LEVEL_HIGH>,
++				     <GIC_SPI 102 IRQ_TYPE_LEVEL_HIGH>,
++				     <GIC_SPI 103 IRQ_TYPE_LEVEL_HIGH>,
++				     <GIC_SPI 104 IRQ_TYPE_LEVEL_HIGH>,
++				     <GIC_SPI 105 IRQ_TYPE_LEVEL_HIGH>,
++				     <GIC_SPI 106 IRQ_TYPE_LEVEL_HIGH>,
++				     <GIC_SPI 107 IRQ_TYPE_LEVEL_HIGH>,
++				     <GIC_SPI 108 IRQ_TYPE_LEVEL_HIGH>,
++				     <GIC_SPI 109 IRQ_TYPE_LEVEL_HIGH>,
++				     <GIC_SPI 110 IRQ_TYPE_LEVEL_HIGH>,
++				     <GIC_SPI 111 IRQ_TYPE_LEVEL_HIGH>,
++				     <GIC_SPI 112 IRQ_TYPE_LEVEL_HIGH>,
++				     <GIC_SPI 113 IRQ_TYPE_LEVEL_HIGH>,
++				     <GIC_SPI 114 IRQ_TYPE_LEVEL_HIGH>,
++				     <GIC_SPI 115 IRQ_TYPE_LEVEL_HIGH>,
++				     <GIC_SPI 116 IRQ_TYPE_LEVEL_HIGH>,
++				     <GIC_SPI 117 IRQ_TYPE_LEVEL_HIGH>,
++				     <GIC_SPI 118 IRQ_TYPE_LEVEL_HIGH>,
++				     <GIC_SPI 181 IRQ_TYPE_LEVEL_HIGH>,
++				     <GIC_SPI 182 IRQ_TYPE_LEVEL_HIGH>,
++				     <GIC_SPI 183 IRQ_TYPE_LEVEL_HIGH>,
++				     <GIC_SPI 184 IRQ_TYPE_LEVEL_HIGH>,
++				     <GIC_SPI 185 IRQ_TYPE_LEVEL_HIGH>,
++				     <GIC_SPI 186 IRQ_TYPE_LEVEL_HIGH>,
++				     <GIC_SPI 187 IRQ_TYPE_LEVEL_HIGH>,
++				     <GIC_SPI 188 IRQ_TYPE_LEVEL_HIGH>,
++				     <GIC_SPI 189 IRQ_TYPE_LEVEL_HIGH>,
++				     <GIC_SPI 190 IRQ_TYPE_LEVEL_HIGH>,
++				     <GIC_SPI 191 IRQ_TYPE_LEVEL_HIGH>,
++				     <GIC_SPI 192 IRQ_TYPE_LEVEL_HIGH>,
++				     <GIC_SPI 315 IRQ_TYPE_LEVEL_HIGH>,
++				     <GIC_SPI 316 IRQ_TYPE_LEVEL_HIGH>,
++				     <GIC_SPI 317 IRQ_TYPE_LEVEL_HIGH>,
++				     <GIC_SPI 318 IRQ_TYPE_LEVEL_HIGH>,
++				     <GIC_SPI 319 IRQ_TYPE_LEVEL_HIGH>,
++				     <GIC_SPI 320 IRQ_TYPE_LEVEL_HIGH>,
++				     <GIC_SPI 321 IRQ_TYPE_LEVEL_HIGH>,
++				     <GIC_SPI 322 IRQ_TYPE_LEVEL_HIGH>,
++				     <GIC_SPI 323 IRQ_TYPE_LEVEL_HIGH>,
++				     <GIC_SPI 324 IRQ_TYPE_LEVEL_HIGH>,
++				     <GIC_SPI 325 IRQ_TYPE_LEVEL_HIGH>,
++				     <GIC_SPI 326 IRQ_TYPE_LEVEL_HIGH>,
++				     <GIC_SPI 327 IRQ_TYPE_LEVEL_HIGH>,
++				     <GIC_SPI 328 IRQ_TYPE_LEVEL_HIGH>,
++				     <GIC_SPI 329 IRQ_TYPE_LEVEL_HIGH>,
++				     <GIC_SPI 330 IRQ_TYPE_LEVEL_HIGH>,
++				     <GIC_SPI 331 IRQ_TYPE_LEVEL_HIGH>,
++				     <GIC_SPI 332 IRQ_TYPE_LEVEL_HIGH>,
++				     <GIC_SPI 333 IRQ_TYPE_LEVEL_HIGH>,
++				     <GIC_SPI 334 IRQ_TYPE_LEVEL_HIGH>,
++				     <GIC_SPI 335 IRQ_TYPE_LEVEL_HIGH>,
++				     <GIC_SPI 336 IRQ_TYPE_LEVEL_HIGH>,
++				     <GIC_SPI 337 IRQ_TYPE_LEVEL_HIGH>,
++				     <GIC_SPI 338 IRQ_TYPE_LEVEL_HIGH>,
++				     <GIC_SPI 339 IRQ_TYPE_LEVEL_HIGH>,
++				     <GIC_SPI 340 IRQ_TYPE_LEVEL_HIGH>,
++				     <GIC_SPI 341 IRQ_TYPE_LEVEL_HIGH>,
++				     <GIC_SPI 342 IRQ_TYPE_LEVEL_HIGH>,
++				     <GIC_SPI 343 IRQ_TYPE_LEVEL_HIGH>,
++				     <GIC_SPI 344 IRQ_TYPE_LEVEL_HIGH>,
++				     <GIC_SPI 345 IRQ_TYPE_LEVEL_HIGH>,
++				     <GIC_SPI 395 IRQ_TYPE_LEVEL_HIGH>,
++				     <GIC_SPI 396 IRQ_TYPE_LEVEL_HIGH>,
++				     <GIC_SPI 397 IRQ_TYPE_LEVEL_HIGH>,
++				     <GIC_SPI 398 IRQ_TYPE_LEVEL_HIGH>,
++				     <GIC_SPI 399 IRQ_TYPE_LEVEL_HIGH>,
++				     <GIC_SPI 400 IRQ_TYPE_LEVEL_HIGH>,
++				     <GIC_SPI 401 IRQ_TYPE_LEVEL_HIGH>,
++				     <GIC_SPI 402 IRQ_TYPE_LEVEL_HIGH>,
++				     <GIC_SPI 403 IRQ_TYPE_LEVEL_HIGH>,
++				     <GIC_SPI 404 IRQ_TYPE_LEVEL_HIGH>,
++				     <GIC_SPI 405 IRQ_TYPE_LEVEL_HIGH>,
++				     <GIC_SPI 406 IRQ_TYPE_LEVEL_HIGH>,
++				     <GIC_SPI 407 IRQ_TYPE_LEVEL_HIGH>,
++				     <GIC_SPI 408 IRQ_TYPE_LEVEL_HIGH>,
++				     <GIC_SPI 409 IRQ_TYPE_LEVEL_HIGH>,
++				     <GIC_SPI 418 IRQ_TYPE_LEVEL_HIGH>,
++				     <GIC_SPI 419 IRQ_TYPE_LEVEL_HIGH>,
++				     <GIC_SPI 412 IRQ_TYPE_LEVEL_HIGH>,
++				     <GIC_SPI 421 IRQ_TYPE_LEVEL_HIGH>,
++				     <GIC_SPI 707 IRQ_TYPE_LEVEL_HIGH>,
++				     <GIC_SPI 423 IRQ_TYPE_LEVEL_HIGH>,
++				     <GIC_SPI 424 IRQ_TYPE_LEVEL_HIGH>,
++				     <GIC_SPI 425 IRQ_TYPE_LEVEL_HIGH>,
++				     <GIC_SPI 690 IRQ_TYPE_LEVEL_HIGH>,
++				     <GIC_SPI 691 IRQ_TYPE_LEVEL_HIGH>,
++				     <GIC_SPI 692 IRQ_TYPE_LEVEL_HIGH>,
++				     <GIC_SPI 693 IRQ_TYPE_LEVEL_HIGH>,
++				     <GIC_SPI 694 IRQ_TYPE_LEVEL_HIGH>,
++				     <GIC_SPI 695 IRQ_TYPE_LEVEL_HIGH>,
++				     <GIC_SPI 696 IRQ_TYPE_LEVEL_HIGH>,
++				     <GIC_SPI 697 IRQ_TYPE_LEVEL_HIGH>,
++				     <GIC_SPI 410 IRQ_TYPE_LEVEL_HIGH>,
++				     <GIC_SPI 488 IRQ_TYPE_LEVEL_HIGH>,
++				     <GIC_SPI 489 IRQ_TYPE_LEVEL_HIGH>,
++				     <GIC_SPI 490 IRQ_TYPE_LEVEL_HIGH>,
++				     <GIC_SPI 491 IRQ_TYPE_LEVEL_HIGH>,
++				     <GIC_SPI 492 IRQ_TYPE_LEVEL_HIGH>,
++				     <GIC_SPI 493 IRQ_TYPE_LEVEL_HIGH>,
++				     <GIC_SPI 494 IRQ_TYPE_LEVEL_HIGH>,
++				     <GIC_SPI 495 IRQ_TYPE_LEVEL_HIGH>,
++				     <GIC_SPI 496 IRQ_TYPE_LEVEL_HIGH>,
++				     <GIC_SPI 497 IRQ_TYPE_LEVEL_HIGH>,
++				     <GIC_SPI 498 IRQ_TYPE_LEVEL_HIGH>,
++				     <GIC_SPI 499 IRQ_TYPE_LEVEL_HIGH>,
++				     <GIC_SPI 500 IRQ_TYPE_LEVEL_HIGH>,
++				     <GIC_SPI 501 IRQ_TYPE_LEVEL_HIGH>,
++				     <GIC_SPI 502 IRQ_TYPE_LEVEL_HIGH>;
++
++			#global-interrupts = <1>;
++			dma-coherent;
++			#iommu-cells = <2>;
+ 		};
+ 
+ 		intc: interrupt-controller@17100000 {
+@@ -539,6 +1115,13 @@ intc: interrupt-controller@17100000 {
+ 			#address-cells = <2>;
+ 			#size-cells = <2>;
+ 			ranges;
++
++			gic_its: msi-controller@17140000 {
++				compatible = "arm,gic-v3-its";
++				reg = <0x0 0x17140000 0x0 0x20000>;
++				msi-controller;
++				#msi-cells = <1>;
++			};
+ 		};
+ 
+ 		apps_rsc: rsc@17a00000 {
+@@ -609,6 +1192,20 @@ rpmhpd_opp_turbo: opp-384 {
+ 				};
+ 			};
+ 		};
++
++		gem_noc: interconnect@24100000 {
++			compatible = "qcom,sm8735-gem-noc";
++			reg = <0x0 0x24100000 0x0 0x14d080>;
++			qcom,bcm-voters = <&apps_bcm_voter>;
++			#interconnect-cells = <2>;
++		};
++
++		nsp_noc: interconnect@320c0000 {
++			compatible = "qcom,sm8735-nsp-noc";
++			reg = <0x0 0x320c0000 0x0 0x0e080>;
++			qcom,bcm-voters = <&apps_bcm_voter>;
++			#interconnect-cells = <2>;
++		};
+ 	};
+ 
+ 	timer {
+diff --git a/arch/arm64/configs/yupei-stage2-ro.config b/arch/arm64/configs/yupei-stage2-ro.config
+new file mode 100644
+index 000000000..b55ed3d6b
+--- /dev/null
++++ b/arch/arm64/configs/yupei-stage2-ro.config
+@@ -0,0 +1,176 @@
++# SPDX-License-Identifier: GPL-2.0-only
++# Piano RAM diagnostics; peripheral support is intentionally incomplete.
++# Merge on top of arm64 defconfig. VEXPRESS retains QEMU virt smoke coverage.
++# CONFIG_ARCH_ACTIONS is not set
++# CONFIG_ARCH_AIROHA is not set
++# CONFIG_ARCH_SUNXI is not set
++# CONFIG_ARCH_ALPINE is not set
++# CONFIG_ARCH_APPLE is not set
++# CONFIG_ARCH_ARTPEC is not set
++# CONFIG_ARCH_ASPEED is not set
++# CONFIG_ARCH_AXIADO is not set
++# CONFIG_ARCH_BCM is not set
++# CONFIG_ARCH_BCM2835 is not set
++# CONFIG_ARCH_BCM_IPROC is not set
++# CONFIG_ARCH_BCMBCA is not set
++# CONFIG_ARCH_BRCMSTB is not set
++# CONFIG_ARCH_BERLIN is not set
++# CONFIG_ARCH_BLAIZE is not set
++# CONFIG_ARCH_BST is not set
++# CONFIG_ARCH_CIX is not set
++# CONFIG_ARCH_EXYNOS is not set
++# CONFIG_ARCH_K3 is not set
++# CONFIG_ARCH_LG1K is not set
++# CONFIG_ARCH_HISI is not set
++# CONFIG_ARCH_KEEMBAY is not set
++# CONFIG_ARCH_MEDIATEK is not set
++# CONFIG_ARCH_MESON is not set
++# CONFIG_ARCH_MICROCHIP is not set
++# CONFIG_ARCH_SPARX5 is not set
++# CONFIG_ARCH_MVEBU is not set
++# CONFIG_ARCH_NXP is not set
++# CONFIG_ARCH_LAYERSCAPE is not set
++# CONFIG_ARCH_MXC is not set
++# CONFIG_ARCH_S32 is not set
++# CONFIG_ARCH_MA35 is not set
++# CONFIG_ARCH_NPCM is not set
++# CONFIG_ARCH_REALTEK is not set
++# CONFIG_ARCH_RENESAS is not set
++# CONFIG_ARCH_ROCKCHIP is not set
++# CONFIG_ARCH_SEATTLE is not set
++# CONFIG_ARCH_INTEL_SOCFPGA is not set
++# CONFIG_ARCH_SOPHGO is not set
++# CONFIG_ARCH_STM32 is not set
++# CONFIG_ARCH_SYNQUACER is not set
++# CONFIG_ARCH_TEGRA is not set
++# CONFIG_ARCH_TESLA_FSD is not set
++# CONFIG_ARCH_SPRD is not set
++# CONFIG_ARCH_THUNDER is not set
++# CONFIG_ARCH_THUNDER2 is not set
++# CONFIG_ARCH_UNIPHIER is not set
++# CONFIG_ARCH_VISCONTI is not set
++# CONFIG_ARCH_XGENE is not set
++# CONFIG_ARCH_ZYNQMP is not set
++CONFIG_ARCH_QCOM=y
++CONFIG_ARCH_VEXPRESS=y
++CONFIG_LOCALVERSION="-yupei-diag"
++# CONFIG_LOCALVERSION_AUTO is not set
++CONFIG_DEVTMPFS=y
++CONFIG_DEVTMPFS_MOUNT=y
++CONFIG_BLK_DEV_INITRD=y
++CONFIG_RD_GZIP=y
++CONFIG_CONFIGFS_FS=y
++CONFIG_USB_GADGET=y
++CONFIG_USB_CONFIGFS=y
++CONFIG_USB_CONFIGFS_ACM=y
++CONFIG_USB_DWC3=y
++CONFIG_USB_DWC3_DUAL_ROLE=y
++CONFIG_USB_DWC3_QCOM=y
++CONFIG_USB_ROLE_SWITCH=y
++CONFIG_PHY_SNPS_EUSB2=y
++CONFIG_PHY_QCOM_EUSB2_REPEATER=y
++CONFIG_PHY_QCOM_QMP=y
++CONFIG_PHY_QCOM_QMP_COMBO=y
++CONFIG_TYPEC=y
++CONFIG_SM_GCC_8735=y
++CONFIG_SM_TCSRCC_8735=y
++CONFIG_PINCTRL_SM8735=y
++CONFIG_REGULATOR_QCOM_RPMH=y
++CONFIG_QCOM_COMMAND_DB=y
++CONFIG_QCOM_RPMH=y
++# ABL copies the stock DTBO root identity over ours; restore it.
++CONFIG_QCOM_ABL_ROOT_IDENTITY=y
++CONFIG_QCOM_SMEM=y
++CONFIG_QCOM_RPMHPD=y
++CONFIG_SERIAL_QCOM_GENI=y
++CONFIG_SERIAL_QCOM_GENI_CONSOLE=y
++CONFIG_SERIAL_AMBA_PL011=y
++CONFIG_SERIAL_AMBA_PL011_CONSOLE=y
++CONFIG_DRM=y
++CONFIG_DRM_SIMPLEDRM=y
++CONFIG_FRAMEBUFFER_CONSOLE=y
++# Standard ALSA userspace policies and MIDI clients require the sequencer.
++CONFIG_SND_SEQUENCER=m
++# Standard removable-storage support; no internal-storage controller is enabled.
++CONFIG_USB_UAS=m
++CONFIG_EXFAT_FS=m
++CONFIG_OVERLAY_FS=y
++CONFIG_SQUASHFS_XATTR=y
++CONFIG_SQUASHFS_LZO=y
++CONFIG_SQUASHFS_XZ=y
++CONFIG_SQUASHFS_ZSTD=y
++CONFIG_BLK_DEV_NBD=y
++CONFIG_FUSE_FS=y
++CONFIG_SECURITY_APPARMOR=y
++CONFIG_DEFAULT_SECURITY_APPARMOR=y
++# CONFIG_DEFAULT_SECURITY_DAC is not set
++CONFIG_LSM="landlock,lockdown,yama,loadpin,safesetid,apparmor,ipe,bpf"
++CONFIG_PSTORE=y
++CONFIG_PSTORE_RAM=y
++CONFIG_PSTORE_CONSOLE=y
++CONFIG_PSTORE_PMSG=y
++CONFIG_POWER_RESET_QCOM_PON=y
++CONFIG_SCSI_UFSHCD=y
++# CONFIG_MMC is not set
++# CONFIG_MTD is not set
++# CONFIG_BLK_DEV_NVME is not set
++# CONFIG_KVM is not set
++# CONFIG_KUNIT is not set
++# CONFIG_WERROR is not set
++
++# NCM provides diagnostics and later RAM root transfers without host tty access.
++CONFIG_USB_CONFIGFS_NCM=y
++# CONFIG_USB_CONFIGFS_SERIAL is not set
++# CONFIG_USB_CONFIGFS_OBEX is not set
++# CONFIG_USB_CONFIGFS_ECM is not set
++# CONFIG_USB_CONFIGFS_ECM_SUBSET is not set
++# CONFIG_USB_CONFIGFS_RNDIS is not set
++# CONFIG_USB_CONFIGFS_EEM is not set
++# CONFIG_USB_CONFIGFS_MASS_STORAGE is not set
++# CONFIG_USB_CONFIGFS_F_FS is not set
++
++# The RAM candidate has no modules. Build in the controller, its GPI DMA
++# provider, the THP transport and uinput for the supervised touch variant DTB;
++# the default piano DTB keeps these nodes disabled.
++CONFIG_SPI_QCOM_GENI=y
++CONFIG_QCOM_GPI_DMA=y
++CONFIG_TOUCHSCREEN_NT36532E_THP=y
++CONFIG_INPUT_UINPUT=y
++
++# Stage 1 yupei bring-up essentials
++CONFIG_SPMI=y
++CONFIG_SPMI_MSM_PMIC_ARB=y
++CONFIG_QCOM_PDC=y
++CONFIG_HWSPINLOCK_QCOM=y
++
++# Stage 2a: Interconnect, SMMU, UFS (RO diag, no crypto/bsg), QUPv3 I2C/SPI,
++# dual KTZ8866 backlight, NT36532E THP touch, Nanosic WN8030 keyboard, keys
++CONFIG_INTERCONNECT=y
++CONFIG_INTERCONNECT_QCOM=y
++CONFIG_INTERCONNECT_QCOM_RPMH=y
++CONFIG_INTERCONNECT_QCOM_BCM_VOTER=y
++CONFIG_INTERCONNECT_QCOM_SM8735=y
++CONFIG_ARM_SMMU=y
++CONFIG_ARM_SMMU_QCOM=y
++CONFIG_ARM_GIC_V3_ITS=y
++CONFIG_SCSI_UFSHCD=y
++CONFIG_SCSI_UFSHCD_PLATFORM=y
++CONFIG_SCSI_UFS_QCOM=y
++CONFIG_PHY_QCOM_QMP_UFS=y
++# CONFIG_SCSI_UFS_CRYPTO is not set
++# CONFIG_SCSI_UFS_BSG is not set
++# CONFIG_SCSI_UFS_HWMON is not set
++CONFIG_I2C_QCOM_GENI=y
++CONFIG_SPI_QCOM_GENI=y
++CONFIG_QCOM_GPI_DMA=y
++CONFIG_PINCTRL_QCOM_SPMI_PMIC=y
++CONFIG_BACKLIGHT_CLASS_DEVICE=y
++CONFIG_BACKLIGHT_KTZ8866=y
++CONFIG_TOUCHSCREEN_NT36532E_THP=y
++CONFIG_HID_GENERIC=y
++CONFIG_HID_MULTITOUCH=y
++CONFIG_HIDRAW=y
++CONFIG_LEDS_CLASS=y
++CONFIG_HID_NANOSIC_WN8030=y
++CONFIG_KEYBOARD_GPIO=y
++CONFIG_INPUT_EVDEV=y
+diff --git a/drivers/interconnect/qcom/Kconfig b/drivers/interconnect/qcom/Kconfig
+index 7f3a977e8..e7bce0d1e 100644
+--- a/drivers/interconnect/qcom/Kconfig
++++ b/drivers/interconnect/qcom/Kconfig
+@@ -503,6 +503,15 @@ config INTERCONNECT_QCOM_SM8650
+ 	  This is a driver for the Qualcomm Network-on-Chip on SM8650-based
+ 	  platforms.
+ 
++config INTERCONNECT_QCOM_SM8735
++	tristate "Qualcomm SM8735 interconnect driver"
++	depends on INTERCONNECT_QCOM_RPMH_POSSIBLE
++	select INTERCONNECT_QCOM_RPMH
++	select INTERCONNECT_QCOM_BCM_VOTER
++	help
++	  This is a driver for the Qualcomm Network-on-Chip on sm8735-based
++	  platforms.
++
+ config INTERCONNECT_QCOM_SM8750
+ 	tristate "Qualcomm SM8750 interconnect driver"
+ 	depends on INTERCONNECT_QCOM_RPMH_POSSIBLE
+diff --git a/drivers/interconnect/qcom/Makefile b/drivers/interconnect/qcom/Makefile
+index a71478aaf..c4365f503 100644
+--- a/drivers/interconnect/qcom/Makefile
++++ b/drivers/interconnect/qcom/Makefile
+@@ -49,6 +49,7 @@ qnoc-sm8350-objs			:= sm8350.o
+ qnoc-sm8450-objs			:= sm8450.o
+ qnoc-sm8550-objs			:= sm8550.o
+ qnoc-sm8650-objs			:= sm8650.o
++qnoc-sm8735-objs			:= sm8735.o
+ qnoc-sm8750-objs			:= sm8750.o
+ qnoc-x1e80100-objs			:= x1e80100.o
+ icc-smd-rpm-objs			:= smd-rpm.o icc-rpm.o icc-rpm-clocks.o
+@@ -99,6 +100,7 @@ obj-$(CONFIG_INTERCONNECT_QCOM_SM8350) += qnoc-sm8350.o
+ obj-$(CONFIG_INTERCONNECT_QCOM_SM8450) += qnoc-sm8450.o
+ obj-$(CONFIG_INTERCONNECT_QCOM_SM8550) += qnoc-sm8550.o
+ obj-$(CONFIG_INTERCONNECT_QCOM_SM8650) += qnoc-sm8650.o
++obj-$(CONFIG_INTERCONNECT_QCOM_SM8735) += qnoc-sm8735.o
+ obj-$(CONFIG_INTERCONNECT_QCOM_SM8750) += qnoc-sm8750.o
+ obj-$(CONFIG_INTERCONNECT_QCOM_X1E80100) += qnoc-x1e80100.o
+ obj-$(CONFIG_INTERCONNECT_QCOM_SMD_RPM) += icc-smd-rpm.o
+diff --git a/drivers/interconnect/qcom/sm8735.c b/drivers/interconnect/qcom/sm8735.c
+new file mode 100644
+index 000000000..78a798717
+--- /dev/null
++++ b/drivers/interconnect/qcom/sm8735.c
+@@ -0,0 +1,2373 @@
++// SPDX-License-Identifier: GPL-2.0-only
++/*
++ * Copyright (c) 2024-2025, Qualcomm Innovation Center, Inc. All rights reserved.
++ */
++
++#include <linux/device.h>
++#include <linux/interconnect.h>
++#include <linux/interconnect-provider.h>
++#include <linux/module.h>
++#include <linux/of_platform.h>
++#include <dt-bindings/interconnect/qcom,sm8735-rpmh.h>
++
++#include "bcm-voter.h"
++#include "icc-rpmh.h"
++
++static struct qcom_icc_node qhm_qspi;
++static struct qcom_icc_node qhm_qup1;
++static struct qcom_icc_node xm_sdc2;
++static struct qcom_icc_node xm_ufs_mem;
++static struct qcom_icc_node xm_usb3_0;
++static struct qcom_icc_node qhm_qup2;
++static struct qcom_icc_node qxm_crypto;
++static struct qcom_icc_node qxm_ipa;
++static struct qcom_icc_node qxm_soccp;
++static struct qcom_icc_node xm_qdss_etr_0;
++static struct qcom_icc_node xm_qdss_etr_1;
++static struct qcom_icc_node qup1_core_master;
++static struct qcom_icc_node qup2_core_master;
++static struct qcom_icc_node qsm_cfg;
++static struct qcom_icc_node qnm_gemnoc_cnoc;
++static struct qcom_icc_node qnm_gemnoc_pcie;
++static struct qcom_icc_node alm_gpu_tcu;
++static struct qcom_icc_node alm_sys_tcu;
++static struct qcom_icc_node chm_apps;
++static struct qcom_icc_node qnm_gpu;
++static struct qcom_icc_node qnm_lpass_gemnoc;
++static struct qcom_icc_node qnm_mdsp;
++static struct qcom_icc_node qnm_mnoc_hf;
++static struct qcom_icc_node qnm_mnoc_sf;
++static struct qcom_icc_node qnm_nsp_gemnoc;
++static struct qcom_icc_node qnm_pcie;
++static struct qcom_icc_node qnm_snoc_sf;
++static struct qcom_icc_node qxm_wlan_q6;
++static struct qcom_icc_node xm_gic;
++static struct qcom_icc_node qnm_lpiaon_noc;
++static struct qcom_icc_node qnm_lpass_lpinoc;
++static struct qcom_icc_node qxm_lpinoc_dsp_axim;
++static struct qcom_icc_node llcc_mc;
++static struct qcom_icc_node qnm_camnoc_hf;
++static struct qcom_icc_node qnm_camnoc_nrt_icp_sf;
++static struct qcom_icc_node qnm_camnoc_rt_cdm_sf;
++static struct qcom_icc_node qnm_camnoc_sf;
++static struct qcom_icc_node qnm_mdp;
++static struct qcom_icc_node qnm_video_cv_cpu;
++static struct qcom_icc_node qnm_video_eva;
++static struct qcom_icc_node qnm_video_mvp;
++static struct qcom_icc_node qnm_video_v_cpu;
++static struct qcom_icc_node qsm_hf_mnoc_cfg;
++static struct qcom_icc_node qsm_sf_mnoc_cfg;
++static struct qcom_icc_node qxm_nsp;
++static struct qcom_icc_node qsm_pcie_anoc_cfg;
++static struct qcom_icc_node xm_pcie3;
++static struct qcom_icc_node qnm_aggre1_noc;
++static struct qcom_icc_node qnm_aggre2_noc;
++static struct qcom_icc_node qnm_cnoc_data;
++static struct qcom_icc_node qnm_nsinoc_snoc;
++static struct qcom_icc_node qnm_mnoc_hf_cam_ife_0;
++static struct qcom_icc_node qnm_mnoc_sf_cam_ife_0;
++static struct qcom_icc_node qnm_pcie_cam_ife_0;
++static struct qcom_icc_node llcc_mc_cam_ife_0;
++static struct qcom_icc_node qnm_camnoc_hf_cam_ife_0;
++static struct qcom_icc_node qnm_camnoc_nrt_icp_sf_cam_ife_0;
++static struct qcom_icc_node qnm_camnoc_rt_cdm_sf_cam_ife_0;
++static struct qcom_icc_node qnm_camnoc_sf_cam_ife_0;
++static struct qcom_icc_node qnm_mnoc_hf_cam_ife_1;
++static struct qcom_icc_node qnm_mnoc_sf_cam_ife_1;
++static struct qcom_icc_node qnm_pcie_cam_ife_1;
++static struct qcom_icc_node llcc_mc_cam_ife_1;
++static struct qcom_icc_node qnm_camnoc_hf_cam_ife_1;
++static struct qcom_icc_node qnm_camnoc_nrt_icp_sf_cam_ife_1;
++static struct qcom_icc_node qnm_camnoc_rt_cdm_sf_cam_ife_1;
++static struct qcom_icc_node qnm_camnoc_sf_cam_ife_1;
++static struct qcom_icc_node qnm_mnoc_hf_cam_ife_2;
++static struct qcom_icc_node qnm_mnoc_sf_cam_ife_2;
++static struct qcom_icc_node qnm_pcie_cam_ife_2;
++static struct qcom_icc_node llcc_mc_cam_ife_2;
++static struct qcom_icc_node qnm_camnoc_hf_cam_ife_2;
++static struct qcom_icc_node qnm_camnoc_nrt_icp_sf_cam_ife_2;
++static struct qcom_icc_node qnm_camnoc_rt_cdm_sf_cam_ife_2;
++static struct qcom_icc_node qnm_camnoc_sf_cam_ife_2;
++static struct qcom_icc_node ipa_core_master_pcie_crm_hw_0;
++static struct qcom_icc_node qnm_pcie_pcie_crm_hw_0;
++static struct qcom_icc_node llcc_mc_pcie_crm_hw_0;
++static struct qcom_icc_node xm_pcie3_pcie_crm_hw_0;
++static struct qcom_icc_node qnm_mnoc_hf_disp_crm_sw_0;
++static struct qcom_icc_node qnm_pcie_disp_crm_sw_0;
++static struct qcom_icc_node llcc_mc_disp_crm_sw_0;
++static struct qcom_icc_node qnm_mdp_disp_crm_sw_0;
++static struct qcom_icc_node qnm_mnoc_hf_disp_crm_hw_0;
++static struct qcom_icc_node qnm_pcie_disp_crm_hw_0;
++static struct qcom_icc_node llcc_mc_disp_crm_hw_0;
++static struct qcom_icc_node qnm_mdp_disp_crm_hw_0;
++static struct qcom_icc_node qnm_mnoc_hf_disp_crm_hw_1;
++static struct qcom_icc_node qnm_pcie_disp_crm_hw_1;
++static struct qcom_icc_node llcc_mc_disp_crm_hw_1;
++static struct qcom_icc_node qnm_mdp_disp_crm_hw_1;
++static struct qcom_icc_node qnm_mnoc_hf_disp_crm_hw_2;
++static struct qcom_icc_node qnm_pcie_disp_crm_hw_2;
++static struct qcom_icc_node llcc_mc_disp_crm_hw_2;
++static struct qcom_icc_node qnm_mdp_disp_crm_hw_2;
++static struct qcom_icc_node qnm_mnoc_hf_disp_crm_hw_3;
++static struct qcom_icc_node qnm_pcie_disp_crm_hw_3;
++static struct qcom_icc_node llcc_mc_disp_crm_hw_3;
++static struct qcom_icc_node qnm_mdp_disp_crm_hw_3;
++static struct qcom_icc_node qnm_mnoc_hf_disp_crm_hw_4;
++static struct qcom_icc_node qnm_pcie_disp_crm_hw_4;
++static struct qcom_icc_node llcc_mc_disp_crm_hw_4;
++static struct qcom_icc_node qnm_mdp_disp_crm_hw_4;
++static struct qcom_icc_node qnm_mnoc_hf_disp_crm_hw_5;
++static struct qcom_icc_node qnm_pcie_disp_crm_hw_5;
++static struct qcom_icc_node llcc_mc_disp_crm_hw_5;
++static struct qcom_icc_node qnm_mdp_disp_crm_hw_5;
++static struct qcom_icc_node qns_a1noc_snoc;
++static struct qcom_icc_node qns_a2noc_snoc;
++static struct qcom_icc_node qup1_core_slave;
++static struct qcom_icc_node qup2_core_slave;
++static struct qcom_icc_node qhs_ahb2phy0;
++static struct qcom_icc_node qhs_ahb2phy1;
++static struct qcom_icc_node qhs_camera_cfg;
++static struct qcom_icc_node qhs_clk_ctl;
++static struct qcom_icc_node qhs_crypto0_cfg;
++static struct qcom_icc_node qhs_display_cfg;
++static struct qcom_icc_node qhs_eva_cfg;
++static struct qcom_icc_node qhs_gpuss_cfg;
++static struct qcom_icc_node qhs_i3c_ibi0_cfg;
++static struct qcom_icc_node qhs_i3c_ibi1_cfg;
++static struct qcom_icc_node qhs_imem_cfg;
++static struct qcom_icc_node qhs_mss_cfg;
++static struct qcom_icc_node qhs_pcie_cfg;
++static struct qcom_icc_node qhs_prng;
++static struct qcom_icc_node qhs_qdss_cfg;
++static struct qcom_icc_node qhs_qspi;
++static struct qcom_icc_node qhs_qup1;
++static struct qcom_icc_node qhs_qup2;
++static struct qcom_icc_node qhs_sdc2;
++static struct qcom_icc_node qhs_tcsr;
++static struct qcom_icc_node qhs_tlmm;
++static struct qcom_icc_node qhs_ufs_mem_cfg;
++static struct qcom_icc_node qhs_usb3_0;
++static struct qcom_icc_node qhs_venus_cfg;
++static struct qcom_icc_node qhs_vsense_ctrl_cfg;
++static struct qcom_icc_node qss_mnoc_hf_cfg;
++static struct qcom_icc_node qss_mnoc_sf_cfg;
++static struct qcom_icc_node qss_pcie_anoc_cfg;
++static struct qcom_icc_node xs_qdss_stm;
++static struct qcom_icc_node xs_sys_tcu_cfg;
++static struct qcom_icc_node qhs_aoss;
++static struct qcom_icc_node qhs_ipa;
++static struct qcom_icc_node qhs_ipc_router;
++static struct qcom_icc_node qhs_soccp;
++static struct qcom_icc_node qhs_tme_cfg;
++static struct qcom_icc_node qss_apss;
++static struct qcom_icc_node qss_cfg;
++static struct qcom_icc_node qss_ddrss_cfg;
++static struct qcom_icc_node qxs_boot_imem;
++static struct qcom_icc_node qxs_imem;
++static struct qcom_icc_node qxs_modem_boot_imem;
++static struct qcom_icc_node srvc_cnoc_main;
++static struct qcom_icc_node xs_pcie;
++static struct qcom_icc_node qns_gem_noc_cnoc;
++static struct qcom_icc_node qns_llcc;
++static struct qcom_icc_node qns_pcie;
++static struct qcom_icc_node qns_lpass_ag_noc_gemnoc;
++static struct qcom_icc_node qns_lpass_aggnoc;
++static struct qcom_icc_node qns_lpi_aon_noc;
++static struct qcom_icc_node ebi;
++static struct qcom_icc_node qns_mem_noc_hf;
++static struct qcom_icc_node qns_mem_noc_sf;
++static struct qcom_icc_node srvc_mnoc_hf;
++static struct qcom_icc_node srvc_mnoc_sf;
++static struct qcom_icc_node qns_nsp_gemnoc;
++static struct qcom_icc_node qns_pcie_mem_noc;
++static struct qcom_icc_node srvc_pcie_aggre_noc;
++static struct qcom_icc_node qns_gemnoc_sf;
++static struct qcom_icc_node qns_llcc_cam_ife_0;
++static struct qcom_icc_node ebi_cam_ife_0;
++static struct qcom_icc_node qns_mem_noc_hf_cam_ife_0;
++static struct qcom_icc_node qns_mem_noc_sf_cam_ife_0;
++static struct qcom_icc_node qns_llcc_cam_ife_1;
++static struct qcom_icc_node ebi_cam_ife_1;
++static struct qcom_icc_node qns_mem_noc_hf_cam_ife_1;
++static struct qcom_icc_node qns_mem_noc_sf_cam_ife_1;
++static struct qcom_icc_node qns_llcc_cam_ife_2;
++static struct qcom_icc_node ebi_cam_ife_2;
++static struct qcom_icc_node qns_mem_noc_hf_cam_ife_2;
++static struct qcom_icc_node qns_mem_noc_sf_cam_ife_2;
++static struct qcom_icc_node ipa_core_slave_pcie_crm_hw_0;
++static struct qcom_icc_node qns_llcc_pcie_crm_hw_0;
++static struct qcom_icc_node ebi_pcie_crm_hw_0;
++static struct qcom_icc_node qns_pcie_mem_noc_pcie_crm_hw_0;
++static struct qcom_icc_node qns_llcc_disp_crm_sw_0;
++static struct qcom_icc_node ebi_disp_crm_sw_0;
++static struct qcom_icc_node qns_mem_noc_hf_disp_crm_sw_0;
++static struct qcom_icc_node qns_llcc_disp_crm_hw_0;
++static struct qcom_icc_node ebi_disp_crm_hw_0;
++static struct qcom_icc_node qns_mem_noc_hf_disp_crm_hw_0;
++static struct qcom_icc_node qns_llcc_disp_crm_hw_1;
++static struct qcom_icc_node ebi_disp_crm_hw_1;
++static struct qcom_icc_node qns_mem_noc_hf_disp_crm_hw_1;
++static struct qcom_icc_node qns_llcc_disp_crm_hw_2;
++static struct qcom_icc_node ebi_disp_crm_hw_2;
++static struct qcom_icc_node qns_mem_noc_hf_disp_crm_hw_2;
++static struct qcom_icc_node qns_llcc_disp_crm_hw_3;
++static struct qcom_icc_node ebi_disp_crm_hw_3;
++static struct qcom_icc_node qns_mem_noc_hf_disp_crm_hw_3;
++static struct qcom_icc_node qns_llcc_disp_crm_hw_4;
++static struct qcom_icc_node ebi_disp_crm_hw_4;
++static struct qcom_icc_node qns_mem_noc_hf_disp_crm_hw_4;
++static struct qcom_icc_node qns_llcc_disp_crm_hw_5;
++static struct qcom_icc_node ebi_disp_crm_hw_5;
++static struct qcom_icc_node qns_mem_noc_hf_disp_crm_hw_5;
++
++static struct qcom_icc_node qhm_qspi = {
++	.name = "qhm_qspi",
++	.channels = 1,
++	.buswidth = 4,
++	.num_links = 1,
++	.link_nodes = { &qns_a1noc_snoc },
++};
++
++static struct qcom_icc_node qhm_qup1 = {
++	.name = "qhm_qup1",
++	.channels = 1,
++	.buswidth = 4,
++	.num_links = 1,
++	.link_nodes = { &qns_a1noc_snoc },
++};
++
++static struct qcom_icc_node xm_sdc2 = {
++	.name = "xm_sdc2",
++	.channels = 1,
++	.buswidth = 8,
++	.num_links = 1,
++	.link_nodes = { &qns_a1noc_snoc },
++};
++
++static struct qcom_icc_node xm_ufs_mem = {
++	.name = "xm_ufs_mem",
++	.channels = 1,
++	.buswidth = 16,
++	.num_links = 1,
++	.link_nodes = { &qns_a1noc_snoc },
++};
++
++static struct qcom_icc_node xm_usb3_0 = {
++	.name = "xm_usb3_0",
++	.channels = 1,
++	.buswidth = 8,
++	.num_links = 1,
++	.link_nodes = { &qns_a1noc_snoc },
++};
++
++static struct qcom_icc_node qhm_qup2 = {
++	.name = "qhm_qup2",
++	.channels = 1,
++	.buswidth = 4,
++	.num_links = 1,
++	.link_nodes = { &qns_a2noc_snoc },
++};
++
++static struct qcom_icc_node qxm_crypto = {
++	.name = "qxm_crypto",
++	.channels = 1,
++	.buswidth = 8,
++	.num_links = 1,
++	.link_nodes = { &qns_a2noc_snoc },
++};
++
++static struct qcom_icc_node qxm_ipa = {
++	.name = "qxm_ipa",
++	.channels = 1,
++	.buswidth = 8,
++	.num_links = 1,
++	.link_nodes = { &qns_a2noc_snoc },
++};
++
++static struct qcom_icc_node qxm_soccp = {
++	.name = "qxm_soccp",
++	.channels = 1,
++	.buswidth = 8,
++	.num_links = 1,
++	.link_nodes = { &qns_a2noc_snoc },
++};
++
++static struct qcom_icc_node xm_qdss_etr_0 = {
++	.name = "xm_qdss_etr_0",
++	.channels = 1,
++	.buswidth = 8,
++	.num_links = 1,
++	.link_nodes = { &qns_a2noc_snoc },
++};
++
++static struct qcom_icc_node xm_qdss_etr_1 = {
++	.name = "xm_qdss_etr_1",
++	.channels = 1,
++	.buswidth = 8,
++	.num_links = 1,
++	.link_nodes = { &qns_a2noc_snoc },
++};
++
++static struct qcom_icc_node qup1_core_master = {
++	.name = "qup1_core_master",
++	.channels = 1,
++	.buswidth = 4,
++	.num_links = 1,
++	.link_nodes = { &qup1_core_slave },
++};
++
++static struct qcom_icc_node qup2_core_master = {
++	.name = "qup2_core_master",
++	.channels = 1,
++	.buswidth = 4,
++	.num_links = 1,
++	.link_nodes = { &qup2_core_slave },
++};
++
++static struct qcom_icc_node qsm_cfg = {
++	.name = "qsm_cfg",
++	.channels = 1,
++	.buswidth = 4,
++	.num_links = 30,
++	.link_nodes = { &qhs_ahb2phy0, &qhs_ahb2phy1, &qhs_camera_cfg, &qhs_clk_ctl, &qhs_crypto0_cfg, &qhs_display_cfg, &qhs_eva_cfg, &qhs_gpuss_cfg, &qhs_i3c_ibi0_cfg, &qhs_i3c_ibi1_cfg, &qhs_imem_cfg, &qhs_mss_cfg, &qhs_pcie_cfg, &qhs_prng, &qhs_qdss_cfg, &qhs_qspi, &qhs_qup1, &qhs_qup2, &qhs_sdc2, &qhs_tcsr, &qhs_tlmm, &qhs_ufs_mem_cfg, &qhs_usb3_0, &qhs_venus_cfg, &qhs_vsense_ctrl_cfg, &qss_mnoc_hf_cfg, &qss_mnoc_sf_cfg, &qss_pcie_anoc_cfg, &xs_qdss_stm, &xs_sys_tcu_cfg },
++};
++
++static struct qcom_icc_node qnm_gemnoc_cnoc = {
++	.name = "qnm_gemnoc_cnoc",
++	.channels = 1,
++	.buswidth = 16,
++	.num_links = 12,
++	.link_nodes = { &qhs_aoss, &qhs_ipa, &qhs_ipc_router, &qhs_soccp, &qhs_tme_cfg, &qss_apss, &qss_cfg, &qss_ddrss_cfg, &qxs_boot_imem, &qxs_imem, &qxs_modem_boot_imem, &srvc_cnoc_main },
++};
++
++static struct qcom_icc_node qnm_gemnoc_pcie = {
++	.name = "qnm_gemnoc_pcie",
++	.channels = 1,
++	.buswidth = 8,
++	.num_links = 1,
++	.link_nodes = { &xs_pcie },
++};
++
++static struct qcom_icc_node alm_gpu_tcu = {
++	.name = "alm_gpu_tcu",
++	.channels = 1,
++	.buswidth = 8,
++	.num_links = 2,
++	.link_nodes = { &qns_gem_noc_cnoc, &qns_llcc },
++};
++
++static struct qcom_icc_node alm_sys_tcu = {
++	.name = "alm_sys_tcu",
++	.channels = 1,
++	.buswidth = 8,
++	.num_links = 2,
++	.link_nodes = { &qns_gem_noc_cnoc, &qns_llcc },
++};
++
++static struct qcom_icc_node chm_apps = {
++	.name = "chm_apps",
++	.channels = 3,
++	.buswidth = 32,
++	.num_links = 3,
++	.link_nodes = { &qns_gem_noc_cnoc, &qns_llcc, &qns_pcie },
++};
++
++static struct qcom_icc_node qnm_gpu = {
++	.name = "qnm_gpu",
++	.channels = 2,
++	.buswidth = 32,
++	.num_links = 2,
++	.link_nodes = { &qns_gem_noc_cnoc, &qns_llcc },
++};
++
++static struct qcom_icc_node qnm_lpass_gemnoc = {
++	.name = "qnm_lpass_gemnoc",
++	.channels = 1,
++	.buswidth = 16,
++	.num_links = 3,
++	.link_nodes = { &qns_gem_noc_cnoc, &qns_llcc, &qns_pcie },
++};
++
++static struct qcom_icc_node qnm_mdsp = {
++	.name = "qnm_mdsp",
++	.channels = 1,
++	.buswidth = 16,
++	.num_links = 3,
++	.link_nodes = { &qns_gem_noc_cnoc, &qns_llcc, &qns_pcie },
++};
++
++static struct qcom_icc_node qnm_mnoc_hf = {
++	.name = "qnm_mnoc_hf",
++	.channels = 2,
++	.buswidth = 32,
++	.num_links = 2,
++	.link_nodes = { &qns_gem_noc_cnoc, &qns_llcc },
++};
++
++static struct qcom_icc_node qnm_mnoc_sf = {
++	.name = "qnm_mnoc_sf",
++	.channels = 2,
++	.buswidth = 32,
++	.num_links = 2,
++	.link_nodes = { &qns_gem_noc_cnoc, &qns_llcc },
++};
++
++static struct qcom_icc_node qnm_nsp_gemnoc = {
++	.name = "qnm_nsp_gemnoc",
++	.channels = 2,
++	.buswidth = 32,
++	.num_links = 3,
++	.link_nodes = { &qns_gem_noc_cnoc, &qns_llcc, &qns_pcie },
++};
++
++static struct qcom_icc_node qnm_pcie = {
++	.name = "qnm_pcie",
++	.channels = 1,
++	.buswidth = 8,
++	.num_links = 2,
++	.link_nodes = { &qns_gem_noc_cnoc, &qns_llcc },
++};
++
++static struct qcom_icc_node qnm_snoc_sf = {
++	.name = "qnm_snoc_sf",
++	.channels = 1,
++	.buswidth = 16,
++	.num_links = 3,
++	.link_nodes = { &qns_gem_noc_cnoc, &qns_llcc, &qns_pcie },
++};
++
++static struct qcom_icc_node qxm_wlan_q6 = {
++	.name = "qxm_wlan_q6",
++	.channels = 1,
++	.buswidth = 8,
++	.num_links = 3,
++	.link_nodes = { &qns_gem_noc_cnoc, &qns_llcc, &qns_pcie },
++};
++
++static struct qcom_icc_node xm_gic = {
++	.name = "xm_gic",
++	.channels = 1,
++	.buswidth = 8,
++	.num_links = 1,
++	.link_nodes = { &qns_llcc },
++};
++
++static struct qcom_icc_node qnm_lpiaon_noc = {
++	.name = "qnm_lpiaon_noc",
++	.channels = 1,
++	.buswidth = 16,
++	.num_links = 1,
++	.link_nodes = { &qns_lpass_ag_noc_gemnoc },
++};
++
++static struct qcom_icc_node qnm_lpass_lpinoc = {
++	.name = "qnm_lpass_lpinoc",
++	.channels = 1,
++	.buswidth = 16,
++	.num_links = 1,
++	.link_nodes = { &qns_lpass_aggnoc },
++};
++
++static struct qcom_icc_node qxm_lpinoc_dsp_axim = {
++	.name = "qxm_lpinoc_dsp_axim",
++	.channels = 1,
++	.buswidth = 16,
++	.num_links = 1,
++	.link_nodes = { &qns_lpi_aon_noc },
++};
++
++static struct qcom_icc_node llcc_mc = {
++	.name = "llcc_mc",
++	.channels = 4,
++	.buswidth = 4,
++	.num_links = 1,
++	.link_nodes = { &ebi },
++};
++
++static struct qcom_icc_node qnm_camnoc_hf = {
++	.name = "qnm_camnoc_hf",
++	.channels = 2,
++	.buswidth = 32,
++	.num_links = 1,
++	.link_nodes = { &qns_mem_noc_hf },
++};
++
++static struct qcom_icc_node qnm_camnoc_nrt_icp_sf = {
++	.name = "qnm_camnoc_nrt_icp_sf",
++	.channels = 1,
++	.buswidth = 8,
++	.num_links = 1,
++	.link_nodes = { &qns_mem_noc_sf },
++};
++
++static struct qcom_icc_node qnm_camnoc_rt_cdm_sf = {
++	.name = "qnm_camnoc_rt_cdm_sf",
++	.channels = 1,
++	.buswidth = 8,
++	.num_links = 1,
++	.link_nodes = { &qns_mem_noc_sf },
++};
++
++static struct qcom_icc_node qnm_camnoc_sf = {
++	.name = "qnm_camnoc_sf",
++	.channels = 2,
++	.buswidth = 32,
++	.num_links = 1,
++	.link_nodes = { &qns_mem_noc_sf },
++};
++
++static struct qcom_icc_node qnm_mdp = {
++	.name = "qnm_mdp",
++	.channels = 2,
++	.buswidth = 32,
++	.num_links = 1,
++	.link_nodes = { &qns_mem_noc_hf },
++};
++
++static struct qcom_icc_node qnm_video_cv_cpu = {
++	.name = "qnm_video_cv_cpu",
++	.channels = 1,
++	.buswidth = 8,
++	.num_links = 1,
++	.link_nodes = { &qns_mem_noc_sf },
++};
++
++static struct qcom_icc_node qnm_video_eva = {
++	.name = "qnm_video_eva",
++	.channels = 2,
++	.buswidth = 32,
++	.num_links = 1,
++	.link_nodes = { &qns_mem_noc_sf },
++};
++
++static struct qcom_icc_node qnm_video_mvp = {
++	.name = "qnm_video_mvp",
++	.channels = 1,
++	.buswidth = 32,
++	.num_links = 1,
++	.link_nodes = { &qns_mem_noc_sf },
++};
++
++static struct qcom_icc_node qnm_video_v_cpu = {
++	.name = "qnm_video_v_cpu",
++	.channels = 1,
++	.buswidth = 8,
++	.num_links = 1,
++	.link_nodes = { &qns_mem_noc_sf },
++};
++
++static struct qcom_icc_node qsm_hf_mnoc_cfg = {
++	.name = "qsm_hf_mnoc_cfg",
++	.channels = 1,
++	.buswidth = 4,
++	.num_links = 1,
++	.link_nodes = { &srvc_mnoc_hf },
++};
++
++static struct qcom_icc_node qsm_sf_mnoc_cfg = {
++	.name = "qsm_sf_mnoc_cfg",
++	.channels = 1,
++	.buswidth = 4,
++	.num_links = 1,
++	.link_nodes = { &srvc_mnoc_sf },
++};
++
++static struct qcom_icc_node qxm_nsp = {
++	.name = "qxm_nsp",
++	.channels = 2,
++	.buswidth = 32,
++	.num_links = 1,
++	.link_nodes = { &qns_nsp_gemnoc },
++};
++
++static struct qcom_icc_node qsm_pcie_anoc_cfg = {
++	.name = "qsm_pcie_anoc_cfg",
++	.channels = 1,
++	.buswidth = 4,
++	.num_links = 1,
++	.link_nodes = { &srvc_pcie_aggre_noc },
++};
++
++static struct qcom_icc_node xm_pcie3 = {
++	.name = "xm_pcie3",
++	.channels = 1,
++	.buswidth = 8,
++	.num_links = 1,
++	.link_nodes = { &qns_pcie_mem_noc },
++};
++
++static struct qcom_icc_node qnm_aggre1_noc = {
++	.name = "qnm_aggre1_noc",
++	.channels = 1,
++	.buswidth = 16,
++	.num_links = 1,
++	.link_nodes = { &qns_gemnoc_sf },
++};
++
++static struct qcom_icc_node qnm_aggre2_noc = {
++	.name = "qnm_aggre2_noc",
++	.channels = 1,
++	.buswidth = 16,
++	.num_links = 1,
++	.link_nodes = { &qns_gemnoc_sf },
++};
++
++static struct qcom_icc_node qnm_cnoc_data = {
++	.name = "qnm_cnoc_data",
++	.channels = 1,
++	.buswidth = 8,
++	.num_links = 1,
++	.link_nodes = { &qns_gemnoc_sf },
++};
++
++static struct qcom_icc_node qnm_nsinoc_snoc = {
++	.name = "qnm_nsinoc_snoc",
++	.channels = 1,
++	.buswidth = 8,
++	.num_links = 1,
++	.link_nodes = { &qns_gemnoc_sf },
++};
++
++static struct qcom_icc_node qnm_mnoc_hf_cam_ife_0 = {
++	.name = "qnm_mnoc_hf_cam_ife_0",
++	.channels = 2,
++	.buswidth = 32,
++	.num_links = 1,
++	.link_nodes = { &qns_llcc_cam_ife_0 },
++};
++
++static struct qcom_icc_node qnm_mnoc_sf_cam_ife_0 = {
++	.name = "qnm_mnoc_sf_cam_ife_0",
++	.channels = 2,
++	.buswidth = 32,
++	.num_links = 1,
++	.link_nodes = { &qns_llcc_cam_ife_0 },
++};
++
++static struct qcom_icc_node qnm_pcie_cam_ife_0 = {
++	.name = "qnm_pcie_cam_ife_0",
++	.channels = 1,
++	.buswidth = 8,
++	.num_links = 1,
++	.link_nodes = { &qns_llcc_cam_ife_0 },
++};
++
++static struct qcom_icc_node llcc_mc_cam_ife_0 = {
++	.name = "llcc_mc_cam_ife_0",
++	.channels = 4,
++	.buswidth = 4,
++	.num_links = 1,
++	.link_nodes = { &ebi_cam_ife_0 },
++};
++
++static struct qcom_icc_node qnm_camnoc_hf_cam_ife_0 = {
++	.name = "qnm_camnoc_hf_cam_ife_0",
++	.channels = 2,
++	.buswidth = 32,
++	.num_links = 1,
++	.link_nodes = { &qns_mem_noc_hf_cam_ife_0 },
++};
++
++static struct qcom_icc_node qnm_camnoc_nrt_icp_sf_cam_ife_0 = {
++	.name = "qnm_camnoc_nrt_icp_sf_cam_ife_0",
++	.channels = 1,
++	.buswidth = 8,
++	.num_links = 1,
++	.link_nodes = { &qns_mem_noc_sf_cam_ife_0 },
++};
++
++static struct qcom_icc_node qnm_camnoc_rt_cdm_sf_cam_ife_0 = {
++	.name = "qnm_camnoc_rt_cdm_sf_cam_ife_0",
++	.channels = 1,
++	.buswidth = 8,
++	.num_links = 1,
++	.link_nodes = { &qns_mem_noc_sf_cam_ife_0 },
++};
++
++static struct qcom_icc_node qnm_camnoc_sf_cam_ife_0 = {
++	.name = "qnm_camnoc_sf_cam_ife_0",
++	.channels = 2,
++	.buswidth = 32,
++	.num_links = 1,
++	.link_nodes = { &qns_mem_noc_sf_cam_ife_0 },
++};
++
++static struct qcom_icc_node qnm_mnoc_hf_cam_ife_1 = {
++	.name = "qnm_mnoc_hf_cam_ife_1",
++	.channels = 2,
++	.buswidth = 32,
++	.num_links = 1,
++	.link_nodes = { &qns_llcc_cam_ife_1 },
++};
++
++static struct qcom_icc_node qnm_mnoc_sf_cam_ife_1 = {
++	.name = "qnm_mnoc_sf_cam_ife_1",
++	.channels = 2,
++	.buswidth = 32,
++	.num_links = 1,
++	.link_nodes = { &qns_llcc_cam_ife_1 },
++};
++
++static struct qcom_icc_node qnm_pcie_cam_ife_1 = {
++	.name = "qnm_pcie_cam_ife_1",
++	.channels = 1,
++	.buswidth = 8,
++	.num_links = 1,
++	.link_nodes = { &qns_llcc_cam_ife_1 },
++};
++
++static struct qcom_icc_node llcc_mc_cam_ife_1 = {
++	.name = "llcc_mc_cam_ife_1",
++	.channels = 4,
++	.buswidth = 4,
++	.num_links = 1,
++	.link_nodes = { &ebi_cam_ife_1 },
++};
++
++static struct qcom_icc_node qnm_camnoc_hf_cam_ife_1 = {
++	.name = "qnm_camnoc_hf_cam_ife_1",
++	.channels = 2,
++	.buswidth = 32,
++	.num_links = 1,
++	.link_nodes = { &qns_mem_noc_hf_cam_ife_1 },
++};
++
++static struct qcom_icc_node qnm_camnoc_nrt_icp_sf_cam_ife_1 = {
++	.name = "qnm_camnoc_nrt_icp_sf_cam_ife_1",
++	.channels = 1,
++	.buswidth = 8,
++	.num_links = 1,
++	.link_nodes = { &qns_mem_noc_sf_cam_ife_1 },
++};
++
++static struct qcom_icc_node qnm_camnoc_rt_cdm_sf_cam_ife_1 = {
++	.name = "qnm_camnoc_rt_cdm_sf_cam_ife_1",
++	.channels = 1,
++	.buswidth = 8,
++	.num_links = 1,
++	.link_nodes = { &qns_mem_noc_sf_cam_ife_1 },
++};
++
++static struct qcom_icc_node qnm_camnoc_sf_cam_ife_1 = {
++	.name = "qnm_camnoc_sf_cam_ife_1",
++	.channels = 2,
++	.buswidth = 32,
++	.num_links = 1,
++	.link_nodes = { &qns_mem_noc_sf_cam_ife_1 },
++};
++
++static struct qcom_icc_node qnm_mnoc_hf_cam_ife_2 = {
++	.name = "qnm_mnoc_hf_cam_ife_2",
++	.channels = 2,
++	.buswidth = 32,
++	.num_links = 1,
++	.link_nodes = { &qns_llcc_cam_ife_2 },
++};
++
++static struct qcom_icc_node qnm_mnoc_sf_cam_ife_2 = {
++	.name = "qnm_mnoc_sf_cam_ife_2",
++	.channels = 2,
++	.buswidth = 32,
++	.num_links = 1,
++	.link_nodes = { &qns_llcc_cam_ife_2 },
++};
++
++static struct qcom_icc_node qnm_pcie_cam_ife_2 = {
++	.name = "qnm_pcie_cam_ife_2",
++	.channels = 1,
++	.buswidth = 8,
++	.num_links = 1,
++	.link_nodes = { &qns_llcc_cam_ife_2 },
++};
++
++static struct qcom_icc_node llcc_mc_cam_ife_2 = {
++	.name = "llcc_mc_cam_ife_2",
++	.channels = 4,
++	.buswidth = 4,
++	.num_links = 1,
++	.link_nodes = { &ebi_cam_ife_2 },
++};
++
++static struct qcom_icc_node qnm_camnoc_hf_cam_ife_2 = {
++	.name = "qnm_camnoc_hf_cam_ife_2",
++	.channels = 2,
++	.buswidth = 32,
++	.num_links = 1,
++	.link_nodes = { &qns_mem_noc_hf_cam_ife_2 },
++};
++
++static struct qcom_icc_node qnm_camnoc_nrt_icp_sf_cam_ife_2 = {
++	.name = "qnm_camnoc_nrt_icp_sf_cam_ife_2",
++	.channels = 1,
++	.buswidth = 8,
++	.num_links = 1,
++	.link_nodes = { &qns_mem_noc_sf_cam_ife_2 },
++};
++
++static struct qcom_icc_node qnm_camnoc_rt_cdm_sf_cam_ife_2 = {
++	.name = "qnm_camnoc_rt_cdm_sf_cam_ife_2",
++	.channels = 1,
++	.buswidth = 8,
++	.num_links = 1,
++	.link_nodes = { &qns_mem_noc_sf_cam_ife_2 },
++};
++
++static struct qcom_icc_node qnm_camnoc_sf_cam_ife_2 = {
++	.name = "qnm_camnoc_sf_cam_ife_2",
++	.channels = 2,
++	.buswidth = 32,
++	.num_links = 1,
++	.link_nodes = { &qns_mem_noc_sf_cam_ife_2 },
++};
++
++static struct qcom_icc_node ipa_core_master_pcie_crm_hw_0 = {
++	.name = "ipa_core_master_pcie_crm_hw_0",
++	.channels = 1,
++	.buswidth = 8,
++	.num_links = 1,
++	.link_nodes = { &ipa_core_slave_pcie_crm_hw_0 },
++};
++
++static struct qcom_icc_node qnm_pcie_pcie_crm_hw_0 = {
++	.name = "qnm_pcie_pcie_crm_hw_0",
++	.channels = 1,
++	.buswidth = 8,
++	.num_links = 1,
++	.link_nodes = { &qns_llcc_pcie_crm_hw_0 },
++};
++
++static struct qcom_icc_node llcc_mc_pcie_crm_hw_0 = {
++	.name = "llcc_mc_pcie_crm_hw_0",
++	.channels = 4,
++	.buswidth = 4,
++	.num_links = 1,
++	.link_nodes = { &ebi_pcie_crm_hw_0 },
++};
++
++static struct qcom_icc_node xm_pcie3_pcie_crm_hw_0 = {
++	.name = "xm_pcie3_pcie_crm_hw_0",
++	.channels = 1,
++	.buswidth = 8,
++	.num_links = 1,
++	.link_nodes = { &qns_pcie_mem_noc_pcie_crm_hw_0 },
++};
++
++static struct qcom_icc_node qnm_mnoc_hf_disp_crm_sw_0 = {
++	.name = "qnm_mnoc_hf_disp_crm_sw_0",
++	.channels = 2,
++	.buswidth = 32,
++	.num_links = 1,
++	.link_nodes = { &qns_llcc_disp_crm_sw_0 },
++};
++
++static struct qcom_icc_node qnm_pcie_disp_crm_sw_0 = {
++	.name = "qnm_pcie_disp_crm_sw_0",
++	.channels = 1,
++	.buswidth = 8,
++	.num_links = 1,
++	.link_nodes = { &qns_llcc_disp_crm_sw_0 },
++};
++
++static struct qcom_icc_node llcc_mc_disp_crm_sw_0 = {
++	.name = "llcc_mc_disp_crm_sw_0",
++	.channels = 4,
++	.buswidth = 4,
++	.num_links = 1,
++	.link_nodes = { &ebi_disp_crm_sw_0 },
++};
++
++static struct qcom_icc_node qnm_mdp_disp_crm_sw_0 = {
++	.name = "qnm_mdp_disp_crm_sw_0",
++	.channels = 2,
++	.buswidth = 32,
++	.num_links = 1,
++	.link_nodes = { &qns_mem_noc_hf_disp_crm_sw_0 },
++};
++
++static struct qcom_icc_node qnm_mnoc_hf_disp_crm_hw_0 = {
++	.name = "qnm_mnoc_hf_disp_crm_hw_0",
++	.channels = 2,
++	.buswidth = 32,
++	.num_links = 1,
++	.link_nodes = { &qns_llcc_disp_crm_hw_0 },
++};
++
++static struct qcom_icc_node qnm_pcie_disp_crm_hw_0 = {
++	.name = "qnm_pcie_disp_crm_hw_0",
++	.channels = 1,
++	.buswidth = 8,
++	.num_links = 1,
++	.link_nodes = { &qns_llcc_disp_crm_hw_0 },
++};
++
++static struct qcom_icc_node llcc_mc_disp_crm_hw_0 = {
++	.name = "llcc_mc_disp_crm_hw_0",
++	.channels = 4,
++	.buswidth = 4,
++	.num_links = 1,
++	.link_nodes = { &ebi_disp_crm_hw_0 },
++};
++
++static struct qcom_icc_node qnm_mdp_disp_crm_hw_0 = {
++	.name = "qnm_mdp_disp_crm_hw_0",
++	.channels = 2,
++	.buswidth = 32,
++	.num_links = 1,
++	.link_nodes = { &qns_mem_noc_hf_disp_crm_hw_0 },
++};
++
++static struct qcom_icc_node qnm_mnoc_hf_disp_crm_hw_1 = {
++	.name = "qnm_mnoc_hf_disp_crm_hw_1",
++	.channels = 2,
++	.buswidth = 32,
++	.num_links = 1,
++	.link_nodes = { &qns_llcc_disp_crm_hw_1 },
++};
++
++static struct qcom_icc_node qnm_pcie_disp_crm_hw_1 = {
++	.name = "qnm_pcie_disp_crm_hw_1",
++	.channels = 1,
++	.buswidth = 8,
++	.num_links = 1,
++	.link_nodes = { &qns_llcc_disp_crm_hw_1 },
++};
++
++static struct qcom_icc_node llcc_mc_disp_crm_hw_1 = {
++	.name = "llcc_mc_disp_crm_hw_1",
++	.channels = 4,
++	.buswidth = 4,
++	.num_links = 1,
++	.link_nodes = { &ebi_disp_crm_hw_1 },
++};
++
++static struct qcom_icc_node qnm_mdp_disp_crm_hw_1 = {
++	.name = "qnm_mdp_disp_crm_hw_1",
++	.channels = 2,
++	.buswidth = 32,
++	.num_links = 1,
++	.link_nodes = { &qns_mem_noc_hf_disp_crm_hw_1 },
++};
++
++static struct qcom_icc_node qnm_mnoc_hf_disp_crm_hw_2 = {
++	.name = "qnm_mnoc_hf_disp_crm_hw_2",
++	.channels = 2,
++	.buswidth = 32,
++	.num_links = 1,
++	.link_nodes = { &qns_llcc_disp_crm_hw_2 },
++};
++
++static struct qcom_icc_node qnm_pcie_disp_crm_hw_2 = {
++	.name = "qnm_pcie_disp_crm_hw_2",
++	.channels = 1,
++	.buswidth = 8,
++	.num_links = 1,
++	.link_nodes = { &qns_llcc_disp_crm_hw_2 },
++};
++
++static struct qcom_icc_node llcc_mc_disp_crm_hw_2 = {
++	.name = "llcc_mc_disp_crm_hw_2",
++	.channels = 4,
++	.buswidth = 4,
++	.num_links = 1,
++	.link_nodes = { &ebi_disp_crm_hw_2 },
++};
++
++static struct qcom_icc_node qnm_mdp_disp_crm_hw_2 = {
++	.name = "qnm_mdp_disp_crm_hw_2",
++	.channels = 2,
++	.buswidth = 32,
++	.num_links = 1,
++	.link_nodes = { &qns_mem_noc_hf_disp_crm_hw_2 },
++};
++
++static struct qcom_icc_node qnm_mnoc_hf_disp_crm_hw_3 = {
++	.name = "qnm_mnoc_hf_disp_crm_hw_3",
++	.channels = 2,
++	.buswidth = 32,
++	.num_links = 1,
++	.link_nodes = { &qns_llcc_disp_crm_hw_3 },
++};
++
++static struct qcom_icc_node qnm_pcie_disp_crm_hw_3 = {
++	.name = "qnm_pcie_disp_crm_hw_3",
++	.channels = 1,
++	.buswidth = 8,
++	.num_links = 1,
++	.link_nodes = { &qns_llcc_disp_crm_hw_3 },
++};
++
++static struct qcom_icc_node llcc_mc_disp_crm_hw_3 = {
++	.name = "llcc_mc_disp_crm_hw_3",
++	.channels = 4,
++	.buswidth = 4,
++	.num_links = 1,
++	.link_nodes = { &ebi_disp_crm_hw_3 },
++};
++
++static struct qcom_icc_node qnm_mdp_disp_crm_hw_3 = {
++	.name = "qnm_mdp_disp_crm_hw_3",
++	.channels = 2,
++	.buswidth = 32,
++	.num_links = 1,
++	.link_nodes = { &qns_mem_noc_hf_disp_crm_hw_3 },
++};
++
++static struct qcom_icc_node qnm_mnoc_hf_disp_crm_hw_4 = {
++	.name = "qnm_mnoc_hf_disp_crm_hw_4",
++	.channels = 2,
++	.buswidth = 32,
++	.num_links = 1,
++	.link_nodes = { &qns_llcc_disp_crm_hw_4 },
++};
++
++static struct qcom_icc_node qnm_pcie_disp_crm_hw_4 = {
++	.name = "qnm_pcie_disp_crm_hw_4",
++	.channels = 1,
++	.buswidth = 8,
++	.num_links = 1,
++	.link_nodes = { &qns_llcc_disp_crm_hw_4 },
++};
++
++static struct qcom_icc_node llcc_mc_disp_crm_hw_4 = {
++	.name = "llcc_mc_disp_crm_hw_4",
++	.channels = 4,
++	.buswidth = 4,
++	.num_links = 1,
++	.link_nodes = { &ebi_disp_crm_hw_4 },
++};
++
++static struct qcom_icc_node qnm_mdp_disp_crm_hw_4 = {
++	.name = "qnm_mdp_disp_crm_hw_4",
++	.channels = 2,
++	.buswidth = 32,
++	.num_links = 1,
++	.link_nodes = { &qns_mem_noc_hf_disp_crm_hw_4 },
++};
++
++static struct qcom_icc_node qnm_mnoc_hf_disp_crm_hw_5 = {
++	.name = "qnm_mnoc_hf_disp_crm_hw_5",
++	.channels = 2,
++	.buswidth = 32,
++	.num_links = 1,
++	.link_nodes = { &qns_llcc_disp_crm_hw_5 },
++};
++
++static struct qcom_icc_node qnm_pcie_disp_crm_hw_5 = {
++	.name = "qnm_pcie_disp_crm_hw_5",
++	.channels = 1,
++	.buswidth = 8,
++	.num_links = 1,
++	.link_nodes = { &qns_llcc_disp_crm_hw_5 },
++};
++
++static struct qcom_icc_node llcc_mc_disp_crm_hw_5 = {
++	.name = "llcc_mc_disp_crm_hw_5",
++	.channels = 4,
++	.buswidth = 4,
++	.num_links = 1,
++	.link_nodes = { &ebi_disp_crm_hw_5 },
++};
++
++static struct qcom_icc_node qnm_mdp_disp_crm_hw_5 = {
++	.name = "qnm_mdp_disp_crm_hw_5",
++	.channels = 2,
++	.buswidth = 32,
++	.num_links = 1,
++	.link_nodes = { &qns_mem_noc_hf_disp_crm_hw_5 },
++};
++
++static struct qcom_icc_node qns_a1noc_snoc = {
++	.name = "qns_a1noc_snoc",
++	.channels = 1,
++	.buswidth = 16,
++	.num_links = 1,
++	.link_nodes = { &qnm_aggre1_noc },
++};
++
++static struct qcom_icc_node qns_a2noc_snoc = {
++	.name = "qns_a2noc_snoc",
++	.channels = 1,
++	.buswidth = 16,
++	.num_links = 1,
++	.link_nodes = { &qnm_aggre2_noc },
++};
++
++static struct qcom_icc_node qup1_core_slave = {
++	.name = "qup1_core_slave",
++	.channels = 1,
++	.buswidth = 4,
++	.num_links = 0,
++};
++
++static struct qcom_icc_node qup2_core_slave = {
++	.name = "qup2_core_slave",
++	.channels = 1,
++	.buswidth = 4,
++	.num_links = 0,
++};
++
++static struct qcom_icc_node qhs_ahb2phy0 = {
++	.name = "qhs_ahb2phy0",
++	.channels = 1,
++	.buswidth = 4,
++	.num_links = 0,
++};
++
++static struct qcom_icc_node qhs_ahb2phy1 = {
++	.name = "qhs_ahb2phy1",
++	.channels = 1,
++	.buswidth = 4,
++	.num_links = 0,
++};
++
++static struct qcom_icc_node qhs_camera_cfg = {
++	.name = "qhs_camera_cfg",
++	.channels = 1,
++	.buswidth = 4,
++	.num_links = 0,
++};
++
++static struct qcom_icc_node qhs_clk_ctl = {
++	.name = "qhs_clk_ctl",
++	.channels = 1,
++	.buswidth = 4,
++	.num_links = 0,
++};
++
++static struct qcom_icc_node qhs_crypto0_cfg = {
++	.name = "qhs_crypto0_cfg",
++	.channels = 1,
++	.buswidth = 4,
++	.num_links = 0,
++};
++
++static struct qcom_icc_node qhs_display_cfg = {
++	.name = "qhs_display_cfg",
++	.channels = 1,
++	.buswidth = 4,
++	.num_links = 0,
++};
++
++static struct qcom_icc_node qhs_eva_cfg = {
++	.name = "qhs_eva_cfg",
++	.channels = 1,
++	.buswidth = 4,
++	.num_links = 0,
++};
++
++static struct qcom_icc_node qhs_gpuss_cfg = {
++	.name = "qhs_gpuss_cfg",
++	.channels = 1,
++	.buswidth = 8,
++	.num_links = 0,
++};
++
++static struct qcom_icc_node qhs_i3c_ibi0_cfg = {
++	.name = "qhs_i3c_ibi0_cfg",
++	.channels = 1,
++	.buswidth = 4,
++	.num_links = 0,
++};
++
++static struct qcom_icc_node qhs_i3c_ibi1_cfg = {
++	.name = "qhs_i3c_ibi1_cfg",
++	.channels = 1,
++	.buswidth = 4,
++	.num_links = 0,
++};
++
++static struct qcom_icc_node qhs_imem_cfg = {
++	.name = "qhs_imem_cfg",
++	.channels = 1,
++	.buswidth = 4,
++	.num_links = 0,
++};
++
++static struct qcom_icc_node qhs_mss_cfg = {
++	.name = "qhs_mss_cfg",
++	.channels = 1,
++	.buswidth = 4,
++	.num_links = 0,
++};
++
++static struct qcom_icc_node qhs_pcie_cfg = {
++	.name = "qhs_pcie_cfg",
++	.channels = 1,
++	.buswidth = 4,
++	.num_links = 0,
++};
++
++static struct qcom_icc_node qhs_prng = {
++	.name = "qhs_prng",
++	.channels = 1,
++	.buswidth = 4,
++	.num_links = 0,
++};
++
++static struct qcom_icc_node qhs_qdss_cfg = {
++	.name = "qhs_qdss_cfg",
++	.channels = 1,
++	.buswidth = 4,
++	.num_links = 0,
++};
++
++static struct qcom_icc_node qhs_qspi = {
++	.name = "qhs_qspi",
++	.channels = 1,
++	.buswidth = 4,
++	.num_links = 0,
++};
++
++static struct qcom_icc_node qhs_qup1 = {
++	.name = "qhs_qup1",
++	.channels = 1,
++	.buswidth = 4,
++	.num_links = 0,
++};
++
++static struct qcom_icc_node qhs_qup2 = {
++	.name = "qhs_qup2",
++	.channels = 1,
++	.buswidth = 4,
++	.num_links = 0,
++};
++
++static struct qcom_icc_node qhs_sdc2 = {
++	.name = "qhs_sdc2",
++	.channels = 1,
++	.buswidth = 4,
++	.num_links = 0,
++};
++
++static struct qcom_icc_node qhs_tcsr = {
++	.name = "qhs_tcsr",
++	.channels = 1,
++	.buswidth = 4,
++	.num_links = 0,
++};
++
++static struct qcom_icc_node qhs_tlmm = {
++	.name = "qhs_tlmm",
++	.channels = 1,
++	.buswidth = 4,
++	.num_links = 0,
++};
++
++static struct qcom_icc_node qhs_ufs_mem_cfg = {
++	.name = "qhs_ufs_mem_cfg",
++	.channels = 1,
++	.buswidth = 4,
++	.num_links = 0,
++};
++
++static struct qcom_icc_node qhs_usb3_0 = {
++	.name = "qhs_usb3_0",
++	.channels = 1,
++	.buswidth = 4,
++	.num_links = 0,
++};
++
++static struct qcom_icc_node qhs_venus_cfg = {
++	.name = "qhs_venus_cfg",
++	.channels = 1,
++	.buswidth = 4,
++	.num_links = 0,
++};
++
++static struct qcom_icc_node qhs_vsense_ctrl_cfg = {
++	.name = "qhs_vsense_ctrl_cfg",
++	.channels = 1,
++	.buswidth = 4,
++	.num_links = 0,
++};
++
++static struct qcom_icc_node qss_mnoc_hf_cfg = {
++	.name = "qss_mnoc_hf_cfg",
++	.channels = 1,
++	.buswidth = 4,
++	.num_links = 1,
++	.link_nodes = { &qsm_hf_mnoc_cfg },
++};
++
++static struct qcom_icc_node qss_mnoc_sf_cfg = {
++	.name = "qss_mnoc_sf_cfg",
++	.channels = 1,
++	.buswidth = 4,
++	.num_links = 1,
++	.link_nodes = { &qsm_sf_mnoc_cfg },
++};
++
++static struct qcom_icc_node qss_pcie_anoc_cfg = {
++	.name = "qss_pcie_anoc_cfg",
++	.channels = 1,
++	.buswidth = 4,
++	.num_links = 1,
++	.link_nodes = { &qsm_pcie_anoc_cfg },
++};
++
++static struct qcom_icc_node xs_qdss_stm = {
++	.name = "xs_qdss_stm",
++	.channels = 1,
++	.buswidth = 4,
++	.num_links = 0,
++};
++
++static struct qcom_icc_node xs_sys_tcu_cfg = {
++	.name = "xs_sys_tcu_cfg",
++	.channels = 1,
++	.buswidth = 8,
++	.num_links = 0,
++};
++
++static struct qcom_icc_node qhs_aoss = {
++	.name = "qhs_aoss",
++	.channels = 1,
++	.buswidth = 4,
++	.num_links = 0,
++};
++
++static struct qcom_icc_node qhs_ipa = {
++	.name = "qhs_ipa",
++	.channels = 1,
++	.buswidth = 4,
++	.num_links = 0,
++};
++
++static struct qcom_icc_node qhs_ipc_router = {
++	.name = "qhs_ipc_router",
++	.channels = 1,
++	.buswidth = 4,
++	.num_links = 0,
++};
++
++static struct qcom_icc_node qhs_soccp = {
++	.name = "qhs_soccp",
++	.channels = 1,
++	.buswidth = 4,
++	.num_links = 0,
++};
++
++static struct qcom_icc_node qhs_tme_cfg = {
++	.name = "qhs_tme_cfg",
++	.channels = 1,
++	.buswidth = 4,
++	.num_links = 0,
++};
++
++static struct qcom_icc_node qss_apss = {
++	.name = "qss_apss",
++	.channels = 1,
++	.buswidth = 4,
++	.num_links = 0,
++};
++
++static struct qcom_icc_node qss_cfg = {
++	.name = "qss_cfg",
++	.channels = 1,
++	.buswidth = 4,
++	.num_links = 1,
++	.link_nodes = { &qsm_cfg },
++};
++
++static struct qcom_icc_node qss_ddrss_cfg = {
++	.name = "qss_ddrss_cfg",
++	.channels = 1,
++	.buswidth = 4,
++	.num_links = 0,
++};
++
++static struct qcom_icc_node qxs_boot_imem = {
++	.name = "qxs_boot_imem",
++	.channels = 1,
++	.buswidth = 16,
++	.num_links = 0,
++};
++
++static struct qcom_icc_node qxs_imem = {
++	.name = "qxs_imem",
++	.channels = 1,
++	.buswidth = 8,
++	.num_links = 0,
++};
++
++static struct qcom_icc_node qxs_modem_boot_imem = {
++	.name = "qxs_modem_boot_imem",
++	.channels = 1,
++	.buswidth = 8,
++	.num_links = 0,
++};
++
++static struct qcom_icc_node srvc_cnoc_main = {
++	.name = "srvc_cnoc_main",
++	.channels = 1,
++	.buswidth = 4,
++	.num_links = 0,
++};
++
++static struct qcom_icc_node xs_pcie = {
++	.name = "xs_pcie",
++	.channels = 1,
++	.buswidth = 8,
++	.num_links = 0,
++};
++
++static struct qcom_icc_node qns_gem_noc_cnoc = {
++	.name = "qns_gem_noc_cnoc",
++	.channels = 1,
++	.buswidth = 16,
++	.num_links = 1,
++	.link_nodes = { &qnm_gemnoc_cnoc },
++};
++
++static struct qcom_icc_node qns_llcc = {
++	.name = "qns_llcc",
++	.channels = 4,
++	.buswidth = 16,
++	.num_links = 1,
++	.link_nodes = { &llcc_mc },
++};
++
++static struct qcom_icc_node qns_pcie = {
++	.name = "qns_pcie",
++	.channels = 1,
++	.buswidth = 8,
++	.num_links = 1,
++	.link_nodes = { &qnm_gemnoc_pcie },
++};
++
++static struct qcom_icc_node qns_lpass_ag_noc_gemnoc = {
++	.name = "qns_lpass_ag_noc_gemnoc",
++	.channels = 1,
++	.buswidth = 16,
++	.num_links = 1,
++	.link_nodes = { &qnm_lpass_gemnoc },
++};
++
++static struct qcom_icc_node qns_lpass_aggnoc = {
++	.name = "qns_lpass_aggnoc",
++	.channels = 1,
++	.buswidth = 16,
++	.num_links = 1,
++	.link_nodes = { &qnm_lpiaon_noc },
++};
++
++static struct qcom_icc_node qns_lpi_aon_noc = {
++	.name = "qns_lpi_aon_noc",
++	.channels = 1,
++	.buswidth = 16,
++	.num_links = 1,
++	.link_nodes = { &qnm_lpass_lpinoc },
++};
++
++static struct qcom_icc_node ebi = {
++	.name = "ebi",
++	.channels = 4,
++	.buswidth = 4,
++	.num_links = 0,
++};
++
++static struct qcom_icc_node qns_mem_noc_hf = {
++	.name = "qns_mem_noc_hf",
++	.channels = 2,
++	.buswidth = 32,
++	.num_links = 1,
++	.link_nodes = { &qnm_mnoc_hf },
++};
++
++static struct qcom_icc_node qns_mem_noc_sf = {
++	.name = "qns_mem_noc_sf",
++	.channels = 2,
++	.buswidth = 32,
++	.num_links = 1,
++	.link_nodes = { &qnm_mnoc_sf },
++};
++
++static struct qcom_icc_node srvc_mnoc_hf = {
++	.name = "srvc_mnoc_hf",
++	.channels = 1,
++	.buswidth = 4,
++	.num_links = 0,
++};
++
++static struct qcom_icc_node srvc_mnoc_sf = {
++	.name = "srvc_mnoc_sf",
++	.channels = 1,
++	.buswidth = 4,
++	.num_links = 0,
++};
++
++static struct qcom_icc_node qns_nsp_gemnoc = {
++	.name = "qns_nsp_gemnoc",
++	.channels = 2,
++	.buswidth = 32,
++	.num_links = 1,
++	.link_nodes = { &qnm_nsp_gemnoc },
++};
++
++static struct qcom_icc_node qns_pcie_mem_noc = {
++	.name = "qns_pcie_mem_noc",
++	.channels = 1,
++	.buswidth = 8,
++	.num_links = 1,
++	.link_nodes = { &qnm_pcie },
++};
++
++static struct qcom_icc_node srvc_pcie_aggre_noc = {
++	.name = "srvc_pcie_aggre_noc",
++	.channels = 1,
++	.buswidth = 4,
++	.num_links = 0,
++};
++
++static struct qcom_icc_node qns_gemnoc_sf = {
++	.name = "qns_gemnoc_sf",
++	.channels = 1,
++	.buswidth = 16,
++	.num_links = 1,
++	.link_nodes = { &qnm_snoc_sf },
++};
++
++static struct qcom_icc_node qns_llcc_cam_ife_0 = {
++	.name = "qns_llcc_cam_ife_0",
++	.channels = 4,
++	.buswidth = 16,
++	.num_links = 1,
++	.link_nodes = { &llcc_mc_cam_ife_0 },
++};
++
++static struct qcom_icc_node ebi_cam_ife_0 = {
++	.name = "ebi_cam_ife_0",
++	.channels = 4,
++	.buswidth = 4,
++	.num_links = 0,
++};
++
++static struct qcom_icc_node qns_mem_noc_hf_cam_ife_0 = {
++	.name = "qns_mem_noc_hf_cam_ife_0",
++	.channels = 2,
++	.buswidth = 32,
++	.num_links = 1,
++	.link_nodes = { &qnm_mnoc_hf_cam_ife_0 },
++};
++
++static struct qcom_icc_node qns_mem_noc_sf_cam_ife_0 = {
++	.name = "qns_mem_noc_sf_cam_ife_0",
++	.channels = 2,
++	.buswidth = 32,
++	.num_links = 1,
++	.link_nodes = { &qnm_mnoc_sf_cam_ife_0 },
++};
++
++static struct qcom_icc_node qns_llcc_cam_ife_1 = {
++	.name = "qns_llcc_cam_ife_1",
++	.channels = 4,
++	.buswidth = 16,
++	.num_links = 1,
++	.link_nodes = { &llcc_mc_cam_ife_1 },
++};
++
++static struct qcom_icc_node ebi_cam_ife_1 = {
++	.name = "ebi_cam_ife_1",
++	.channels = 4,
++	.buswidth = 4,
++	.num_links = 0,
++};
++
++static struct qcom_icc_node qns_mem_noc_hf_cam_ife_1 = {
++	.name = "qns_mem_noc_hf_cam_ife_1",
++	.channels = 2,
++	.buswidth = 32,
++	.num_links = 1,
++	.link_nodes = { &qnm_mnoc_hf_cam_ife_1 },
++};
++
++static struct qcom_icc_node qns_mem_noc_sf_cam_ife_1 = {
++	.name = "qns_mem_noc_sf_cam_ife_1",
++	.channels = 2,
++	.buswidth = 32,
++	.num_links = 1,
++	.link_nodes = { &qnm_mnoc_sf_cam_ife_1 },
++};
++
++static struct qcom_icc_node qns_llcc_cam_ife_2 = {
++	.name = "qns_llcc_cam_ife_2",
++	.channels = 4,
++	.buswidth = 16,
++	.num_links = 1,
++	.link_nodes = { &llcc_mc_cam_ife_2 },
++};
++
++static struct qcom_icc_node ebi_cam_ife_2 = {
++	.name = "ebi_cam_ife_2",
++	.channels = 4,
++	.buswidth = 4,
++	.num_links = 0,
++};
++
++static struct qcom_icc_node qns_mem_noc_hf_cam_ife_2 = {
++	.name = "qns_mem_noc_hf_cam_ife_2",
++	.channels = 2,
++	.buswidth = 32,
++	.num_links = 1,
++	.link_nodes = { &qnm_mnoc_hf_cam_ife_2 },
++};
++
++static struct qcom_icc_node qns_mem_noc_sf_cam_ife_2 = {
++	.name = "qns_mem_noc_sf_cam_ife_2",
++	.channels = 2,
++	.buswidth = 32,
++	.num_links = 1,
++	.link_nodes = { &qnm_mnoc_sf_cam_ife_2 },
++};
++
++static struct qcom_icc_node ipa_core_slave_pcie_crm_hw_0 = {
++	.name = "ipa_core_slave_pcie_crm_hw_0",
++	.channels = 1,
++	.buswidth = 8,
++	.num_links = 0,
++};
++
++static struct qcom_icc_node qns_llcc_pcie_crm_hw_0 = {
++	.name = "qns_llcc_pcie_crm_hw_0",
++	.channels = 4,
++	.buswidth = 16,
++	.num_links = 1,
++	.link_nodes = { &llcc_mc_pcie_crm_hw_0 },
++};
++
++static struct qcom_icc_node ebi_pcie_crm_hw_0 = {
++	.name = "ebi_pcie_crm_hw_0",
++	.channels = 4,
++	.buswidth = 4,
++	.num_links = 0,
++};
++
++static struct qcom_icc_node qns_pcie_mem_noc_pcie_crm_hw_0 = {
++	.name = "qns_pcie_mem_noc_pcie_crm_hw_0",
++	.channels = 1,
++	.buswidth = 8,
++	.num_links = 1,
++	.link_nodes = { &qnm_pcie_pcie_crm_hw_0 },
++};
++
++static struct qcom_icc_node qns_llcc_disp_crm_sw_0 = {
++	.name = "qns_llcc_disp_crm_sw_0",
++	.channels = 4,
++	.buswidth = 16,
++	.num_links = 1,
++	.link_nodes = { &llcc_mc_disp_crm_sw_0 },
++};
++
++static struct qcom_icc_node ebi_disp_crm_sw_0 = {
++	.name = "ebi_disp_crm_sw_0",
++	.channels = 4,
++	.buswidth = 4,
++	.num_links = 0,
++};
++
++static struct qcom_icc_node qns_mem_noc_hf_disp_crm_sw_0 = {
++	.name = "qns_mem_noc_hf_disp_crm_sw_0",
++	.channels = 2,
++	.buswidth = 32,
++	.num_links = 1,
++	.link_nodes = { &qnm_mnoc_hf_disp_crm_sw_0 },
++};
++
++static struct qcom_icc_node qns_llcc_disp_crm_hw_0 = {
++	.name = "qns_llcc_disp_crm_hw_0",
++	.channels = 4,
++	.buswidth = 16,
++	.num_links = 1,
++	.link_nodes = { &llcc_mc_disp_crm_hw_0 },
++};
++
++static struct qcom_icc_node ebi_disp_crm_hw_0 = {
++	.name = "ebi_disp_crm_hw_0",
++	.channels = 4,
++	.buswidth = 4,
++	.num_links = 0,
++};
++
++static struct qcom_icc_node qns_mem_noc_hf_disp_crm_hw_0 = {
++	.name = "qns_mem_noc_hf_disp_crm_hw_0",
++	.channels = 2,
++	.buswidth = 32,
++	.num_links = 1,
++	.link_nodes = { &qnm_mnoc_hf_disp_crm_hw_0 },
++};
++
++static struct qcom_icc_node qns_llcc_disp_crm_hw_1 = {
++	.name = "qns_llcc_disp_crm_hw_1",
++	.channels = 4,
++	.buswidth = 16,
++	.num_links = 1,
++	.link_nodes = { &llcc_mc_disp_crm_hw_1 },
++};
++
++static struct qcom_icc_node ebi_disp_crm_hw_1 = {
++	.name = "ebi_disp_crm_hw_1",
++	.channels = 4,
++	.buswidth = 4,
++	.num_links = 0,
++};
++
++static struct qcom_icc_node qns_mem_noc_hf_disp_crm_hw_1 = {
++	.name = "qns_mem_noc_hf_disp_crm_hw_1",
++	.channels = 2,
++	.buswidth = 32,
++	.num_links = 1,
++	.link_nodes = { &qnm_mnoc_hf_disp_crm_hw_1 },
++};
++
++static struct qcom_icc_node qns_llcc_disp_crm_hw_2 = {
++	.name = "qns_llcc_disp_crm_hw_2",
++	.channels = 4,
++	.buswidth = 16,
++	.num_links = 1,
++	.link_nodes = { &llcc_mc_disp_crm_hw_2 },
++};
++
++static struct qcom_icc_node ebi_disp_crm_hw_2 = {
++	.name = "ebi_disp_crm_hw_2",
++	.channels = 4,
++	.buswidth = 4,
++	.num_links = 0,
++};
++
++static struct qcom_icc_node qns_mem_noc_hf_disp_crm_hw_2 = {
++	.name = "qns_mem_noc_hf_disp_crm_hw_2",
++	.channels = 2,
++	.buswidth = 32,
++	.num_links = 1,
++	.link_nodes = { &qnm_mnoc_hf_disp_crm_hw_2 },
++};
++
++static struct qcom_icc_node qns_llcc_disp_crm_hw_3 = {
++	.name = "qns_llcc_disp_crm_hw_3",
++	.channels = 4,
++	.buswidth = 16,
++	.num_links = 1,
++	.link_nodes = { &llcc_mc_disp_crm_hw_3 },
++};
++
++static struct qcom_icc_node ebi_disp_crm_hw_3 = {
++	.name = "ebi_disp_crm_hw_3",
++	.channels = 4,
++	.buswidth = 4,
++	.num_links = 0,
++};
++
++static struct qcom_icc_node qns_mem_noc_hf_disp_crm_hw_3 = {
++	.name = "qns_mem_noc_hf_disp_crm_hw_3",
++	.channels = 2,
++	.buswidth = 32,
++	.num_links = 1,
++	.link_nodes = { &qnm_mnoc_hf_disp_crm_hw_3 },
++};
++
++static struct qcom_icc_node qns_llcc_disp_crm_hw_4 = {
++	.name = "qns_llcc_disp_crm_hw_4",
++	.channels = 4,
++	.buswidth = 16,
++	.num_links = 1,
++	.link_nodes = { &llcc_mc_disp_crm_hw_4 },
++};
++
++static struct qcom_icc_node ebi_disp_crm_hw_4 = {
++	.name = "ebi_disp_crm_hw_4",
++	.channels = 4,
++	.buswidth = 4,
++	.num_links = 0,
++};
++
++static struct qcom_icc_node qns_mem_noc_hf_disp_crm_hw_4 = {
++	.name = "qns_mem_noc_hf_disp_crm_hw_4",
++	.channels = 2,
++	.buswidth = 32,
++	.num_links = 1,
++	.link_nodes = { &qnm_mnoc_hf_disp_crm_hw_4 },
++};
++
++static struct qcom_icc_node qns_llcc_disp_crm_hw_5 = {
++	.name = "qns_llcc_disp_crm_hw_5",
++	.channels = 4,
++	.buswidth = 16,
++	.num_links = 1,
++	.link_nodes = { &llcc_mc_disp_crm_hw_5 },
++};
++
++static struct qcom_icc_node ebi_disp_crm_hw_5 = {
++	.name = "ebi_disp_crm_hw_5",
++	.channels = 4,
++	.buswidth = 4,
++	.num_links = 0,
++};
++
++static struct qcom_icc_node qns_mem_noc_hf_disp_crm_hw_5 = {
++	.name = "qns_mem_noc_hf_disp_crm_hw_5",
++	.channels = 2,
++	.buswidth = 32,
++	.num_links = 1,
++	.link_nodes = { &qnm_mnoc_hf_disp_crm_hw_5 },
++};
++
++static struct qcom_icc_bcm bcm_acv = {
++	.name = "ACV",
++	.enable_mask = BIT(0),
++	.num_nodes = 1,
++	.nodes = { &ebi },
++};
++
++static struct qcom_icc_bcm bcm_ce0 = {
++	.name = "CE0",
++	.num_nodes = 1,
++	.nodes = { &qxm_crypto },
++};
++
++static struct qcom_icc_bcm bcm_cn0 = {
++	.name = "CN0",
++	.enable_mask = BIT(0),
++	.keepalive = true,
++	.num_nodes = 43,
++	.nodes = { &qsm_cfg, &qhs_ahb2phy0, &qhs_ahb2phy1, &qhs_camera_cfg, &qhs_clk_ctl, &qhs_crypto0_cfg, &qhs_eva_cfg, &qhs_gpuss_cfg, &qhs_i3c_ibi0_cfg, &qhs_i3c_ibi1_cfg, &qhs_imem_cfg, &qhs_mss_cfg, &qhs_pcie_cfg, &qhs_prng, &qhs_qdss_cfg, &qhs_qspi, &qhs_sdc2, &qhs_tcsr, &qhs_tlmm, &qhs_ufs_mem_cfg, &qhs_usb3_0, &qhs_venus_cfg, &qhs_vsense_ctrl_cfg, &qss_mnoc_hf_cfg, &qss_mnoc_sf_cfg, &qss_pcie_anoc_cfg, &xs_qdss_stm, &xs_sys_tcu_cfg, &qnm_gemnoc_cnoc, &qnm_gemnoc_pcie, &qhs_aoss, &qhs_ipa, &qhs_ipc_router, &qhs_soccp, &qhs_tme_cfg, &qss_apss, &qss_cfg, &qss_ddrss_cfg, &qxs_boot_imem, &qxs_imem, &qxs_modem_boot_imem, &srvc_cnoc_main, &xs_pcie },
++};
++
++static struct qcom_icc_bcm bcm_cn1 = {
++	.name = "CN1",
++	.num_nodes = 3,
++	.nodes = { &qhs_display_cfg, &qhs_qup1, &qhs_qup2 },
++};
++
++static struct qcom_icc_bcm bcm_co0 = {
++	.name = "CO0",
++	.enable_mask = BIT(0),
++	.num_nodes = 2,
++	.nodes = { &qxm_nsp, &qns_nsp_gemnoc },
++};
++
++static struct qcom_icc_bcm bcm_lp0 = {
++	.name = "LP0",
++	.num_nodes = 2,
++	.nodes = { &qnm_lpass_lpinoc, &qns_lpass_aggnoc },
++};
++
++static struct qcom_icc_bcm bcm_mc0 = {
++	.name = "MC0",
++	.keepalive = true,
++	.num_nodes = 1,
++	.nodes = { &ebi },
++};
++
++static struct qcom_icc_bcm bcm_mm0 = {
++	.name = "MM0",
++	.num_nodes = 1,
++	.nodes = { &qns_mem_noc_hf },
++};
++
++static struct qcom_icc_bcm bcm_mm1 = {
++	.name = "MM1",
++	.enable_mask = BIT(0),
++	.num_nodes = 8,
++	.nodes = { &qnm_camnoc_hf, &qnm_camnoc_nrt_icp_sf, &qnm_camnoc_rt_cdm_sf, &qnm_camnoc_sf, &qnm_video_cv_cpu, &qnm_video_mvp, &qnm_video_v_cpu, &qns_mem_noc_sf },
++};
++
++static struct qcom_icc_bcm bcm_qup1 = {
++	.name = "QUP1",
++	.num_nodes = 1,
++	.nodes = { &qup1_core_slave },
++};
++
++static struct qcom_icc_bcm bcm_qup2 = {
++	.name = "QUP2",
++	.num_nodes = 1,
++	.nodes = { &qup2_core_slave },
++};
++
++static struct qcom_icc_bcm bcm_sh0 = {
++	.name = "SH0",
++	.keepalive = true,
++	.num_nodes = 1,
++	.nodes = { &qns_llcc },
++};
++
++static struct qcom_icc_bcm bcm_sh1 = {
++	.name = "SH1",
++	.enable_mask = BIT(0),
++	.num_nodes = 14,
++	.nodes = { &alm_gpu_tcu, &alm_sys_tcu, &chm_apps, &qnm_gpu, &qnm_mdsp, &qnm_mnoc_hf, &qnm_mnoc_sf, &qnm_nsp_gemnoc, &qnm_pcie, &qnm_snoc_sf, &qxm_wlan_q6, &xm_gic, &qns_gem_noc_cnoc, &qns_pcie },
++};
++
++static struct qcom_icc_bcm bcm_sn0 = {
++	.name = "SN0",
++	.keepalive = true,
++	.num_nodes = 1,
++	.nodes = { &qns_gemnoc_sf },
++};
++
++static struct qcom_icc_bcm bcm_sn2 = {
++	.name = "SN2",
++	.num_nodes = 1,
++	.nodes = { &qnm_aggre1_noc },
++};
++
++static struct qcom_icc_bcm bcm_sn3 = {
++	.name = "SN3",
++	.num_nodes = 1,
++	.nodes = { &qnm_aggre2_noc },
++};
++
++static struct qcom_icc_bcm bcm_sn4 = {
++	.name = "SN4",
++	.num_nodes = 1,
++	.nodes = { &qns_pcie_mem_noc },
++};
++
++static struct qcom_icc_bcm * const aggre1_noc_bcms[] = {
++};
++
++static struct qcom_icc_node * const aggre1_noc_nodes[] = {
++	[MASTER_QSPI_0] = &qhm_qspi,
++	[MASTER_QUP_1] = &qhm_qup1,
++	[MASTER_SDCC_2] = &xm_sdc2,
++	[MASTER_UFS_MEM] = &xm_ufs_mem,
++	[MASTER_USB3_0] = &xm_usb3_0,
++	[SLAVE_A1NOC_SNOC] = &qns_a1noc_snoc,
++};
++
++static const struct qcom_icc_desc sm8735_aggre1_noc = {
++	.nodes = aggre1_noc_nodes,
++	.num_nodes = ARRAY_SIZE(aggre1_noc_nodes),
++	.bcms = aggre1_noc_bcms,
++	.num_bcms = ARRAY_SIZE(aggre1_noc_bcms),
++};
++
++static struct qcom_icc_bcm * const aggre2_noc_bcms[] = {
++	&bcm_ce0,
++};
++
++static struct qcom_icc_node * const aggre2_noc_nodes[] = {
++	[MASTER_QUP_2] = &qhm_qup2,
++	[MASTER_CRYPTO] = &qxm_crypto,
++	[MASTER_IPA] = &qxm_ipa,
++	[MASTER_SOCCP_AGGR_NOC] = &qxm_soccp,
++	[MASTER_QDSS_ETR] = &xm_qdss_etr_0,
++	[MASTER_QDSS_ETR_1] = &xm_qdss_etr_1,
++	[SLAVE_A2NOC_SNOC] = &qns_a2noc_snoc,
++};
++
++static const struct qcom_icc_desc sm8735_aggre2_noc = {
++	.nodes = aggre2_noc_nodes,
++	.num_nodes = ARRAY_SIZE(aggre2_noc_nodes),
++	.bcms = aggre2_noc_bcms,
++	.num_bcms = ARRAY_SIZE(aggre2_noc_bcms),
++};
++
++static struct qcom_icc_bcm * const clk_virt_bcms[] = {
++	&bcm_qup1,
++	&bcm_qup2,
++};
++
++static struct qcom_icc_node * const clk_virt_nodes[] = {
++	[MASTER_QUP_CORE_1] = &qup1_core_master,
++	[MASTER_QUP_CORE_2] = &qup2_core_master,
++	[SLAVE_QUP_CORE_1] = &qup1_core_slave,
++	[SLAVE_QUP_CORE_2] = &qup2_core_slave,
++	[MASTER_IPA_CORE_PCIE_CRM_HW_0] = &ipa_core_master_pcie_crm_hw_0,
++	[SLAVE_IPA_CORE_PCIE_CRM_HW_0] = &ipa_core_slave_pcie_crm_hw_0,
++};
++
++static const struct qcom_icc_desc sm8735_clk_virt = {
++	.nodes = clk_virt_nodes,
++	.num_nodes = ARRAY_SIZE(clk_virt_nodes),
++	.bcms = clk_virt_bcms,
++	.num_bcms = ARRAY_SIZE(clk_virt_bcms),
++};
++
++static struct qcom_icc_bcm * const cnoc_cfg_bcms[] = {
++	&bcm_cn0,
++	&bcm_cn1,
++};
++
++static struct qcom_icc_node * const cnoc_cfg_nodes[] = {
++	[MASTER_CNOC_CFG] = &qsm_cfg,
++	[SLAVE_AHB2PHY_SOUTH] = &qhs_ahb2phy0,
++	[SLAVE_AHB2PHY_NORTH] = &qhs_ahb2phy1,
++	[SLAVE_CAMERA_CFG] = &qhs_camera_cfg,
++	[SLAVE_CLK_CTL] = &qhs_clk_ctl,
++	[SLAVE_CRYPTO_0_CFG] = &qhs_crypto0_cfg,
++	[SLAVE_DISPLAY_CFG] = &qhs_display_cfg,
++	[SLAVE_EVA_CFG] = &qhs_eva_cfg,
++	[SLAVE_GFX3D_CFG] = &qhs_gpuss_cfg,
++	[SLAVE_I3C_IBI0_CFG] = &qhs_i3c_ibi0_cfg,
++	[SLAVE_I3C_IBI1_CFG] = &qhs_i3c_ibi1_cfg,
++	[SLAVE_IMEM_CFG] = &qhs_imem_cfg,
++	[SLAVE_CNOC_MSS] = &qhs_mss_cfg,
++	[SLAVE_PCIE_CFG] = &qhs_pcie_cfg,
++	[SLAVE_PRNG] = &qhs_prng,
++	[SLAVE_QDSS_CFG] = &qhs_qdss_cfg,
++	[SLAVE_QSPI_0] = &qhs_qspi,
++	[SLAVE_QUP_1] = &qhs_qup1,
++	[SLAVE_QUP_2] = &qhs_qup2,
++	[SLAVE_SDCC_2] = &qhs_sdc2,
++	[SLAVE_TCSR] = &qhs_tcsr,
++	[SLAVE_TLMM] = &qhs_tlmm,
++	[SLAVE_UFS_MEM_CFG] = &qhs_ufs_mem_cfg,
++	[SLAVE_USB3_0] = &qhs_usb3_0,
++	[SLAVE_VENUS_CFG] = &qhs_venus_cfg,
++	[SLAVE_VSENSE_CTRL_CFG] = &qhs_vsense_ctrl_cfg,
++	[SLAVE_CNOC_MNOC_HF_CFG] = &qss_mnoc_hf_cfg,
++	[SLAVE_CNOC_MNOC_SF_CFG] = &qss_mnoc_sf_cfg,
++	[SLAVE_PCIE_ANOC_CFG] = &qss_pcie_anoc_cfg,
++	[SLAVE_QDSS_STM] = &xs_qdss_stm,
++	[SLAVE_TCU] = &xs_sys_tcu_cfg,
++};
++
++static const struct qcom_icc_desc sm8735_cnoc_cfg = {
++	.nodes = cnoc_cfg_nodes,
++	.num_nodes = ARRAY_SIZE(cnoc_cfg_nodes),
++	.bcms = cnoc_cfg_bcms,
++	.num_bcms = ARRAY_SIZE(cnoc_cfg_bcms),
++};
++
++static struct qcom_icc_bcm * const cnoc_main_bcms[] = {
++	&bcm_cn0,
++};
++
++static struct qcom_icc_node * const cnoc_main_nodes[] = {
++	[MASTER_GEM_NOC_CNOC] = &qnm_gemnoc_cnoc,
++	[MASTER_GEM_NOC_PCIE_SNOC] = &qnm_gemnoc_pcie,
++	[SLAVE_AOSS] = &qhs_aoss,
++	[SLAVE_IPA_CFG] = &qhs_ipa,
++	[SLAVE_IPC_ROUTER_CFG] = &qhs_ipc_router,
++	[SLAVE_SOCCP] = &qhs_soccp,
++	[SLAVE_TME_CFG] = &qhs_tme_cfg,
++	[SLAVE_APPSS] = &qss_apss,
++	[SLAVE_CNOC_CFG] = &qss_cfg,
++	[SLAVE_DDRSS_CFG] = &qss_ddrss_cfg,
++	[SLAVE_BOOT_IMEM] = &qxs_boot_imem,
++	[SLAVE_IMEM] = &qxs_imem,
++	[SLAVE_BOOT_IMEM_2] = &qxs_modem_boot_imem,
++	[SLAVE_SERVICE_CNOC] = &srvc_cnoc_main,
++	[SLAVE_PCIE_0] = &xs_pcie,
++};
++
++static const struct qcom_icc_desc sm8735_cnoc_main = {
++	.nodes = cnoc_main_nodes,
++	.num_nodes = ARRAY_SIZE(cnoc_main_nodes),
++	.bcms = cnoc_main_bcms,
++	.num_bcms = ARRAY_SIZE(cnoc_main_bcms),
++};
++
++static struct qcom_icc_bcm * const gem_noc_bcms[] = {
++	&bcm_sh0,
++	&bcm_sh1,
++};
++
++static struct qcom_icc_node * const gem_noc_nodes[] = {
++	[MASTER_GPU_TCU] = &alm_gpu_tcu,
++	[MASTER_SYS_TCU] = &alm_sys_tcu,
++	[MASTER_APPSS_PROC] = &chm_apps,
++	[MASTER_GFX3D] = &qnm_gpu,
++	[MASTER_LPASS_GEM_NOC] = &qnm_lpass_gemnoc,
++	[MASTER_MSS_PROC] = &qnm_mdsp,
++	[MASTER_MNOC_HF_MEM_NOC] = &qnm_mnoc_hf,
++	[MASTER_MNOC_SF_MEM_NOC] = &qnm_mnoc_sf,
++	[MASTER_COMPUTE_NOC] = &qnm_nsp_gemnoc,
++	[MASTER_ANOC_PCIE_GEM_NOC] = &qnm_pcie,
++	[MASTER_SNOC_SF_MEM_NOC] = &qnm_snoc_sf,
++	[MASTER_WLAN_Q6] = &qxm_wlan_q6,
++	[MASTER_GIC] = &xm_gic,
++	[SLAVE_GEM_NOC_CNOC] = &qns_gem_noc_cnoc,
++	[SLAVE_LLCC] = &qns_llcc,
++	[SLAVE_MEM_NOC_PCIE_SNOC] = &qns_pcie,
++	[MASTER_MNOC_HF_MEM_NOC_CAM_IFE_0] = &qnm_mnoc_hf_cam_ife_0,
++	[MASTER_MNOC_SF_MEM_NOC_CAM_IFE_0] = &qnm_mnoc_sf_cam_ife_0,
++	[MASTER_ANOC_PCIE_GEM_NOC_CAM_IFE_0] = &qnm_pcie_cam_ife_0,
++	[SLAVE_LLCC_CAM_IFE_0] = &qns_llcc_cam_ife_0,
++	[MASTER_MNOC_HF_MEM_NOC_CAM_IFE_1] = &qnm_mnoc_hf_cam_ife_1,
++	[MASTER_MNOC_SF_MEM_NOC_CAM_IFE_1] = &qnm_mnoc_sf_cam_ife_1,
++	[MASTER_ANOC_PCIE_GEM_NOC_CAM_IFE_1] = &qnm_pcie_cam_ife_1,
++	[SLAVE_LLCC_CAM_IFE_1] = &qns_llcc_cam_ife_1,
++	[MASTER_MNOC_HF_MEM_NOC_CAM_IFE_2] = &qnm_mnoc_hf_cam_ife_2,
++	[MASTER_MNOC_SF_MEM_NOC_CAM_IFE_2] = &qnm_mnoc_sf_cam_ife_2,
++	[MASTER_ANOC_PCIE_GEM_NOC_CAM_IFE_2] = &qnm_pcie_cam_ife_2,
++	[SLAVE_LLCC_CAM_IFE_2] = &qns_llcc_cam_ife_2,
++	[MASTER_ANOC_PCIE_GEM_NOC_PCIE_CRM_HW_0] = &qnm_pcie_pcie_crm_hw_0,
++	[SLAVE_LLCC_PCIE_CRM_HW_0] = &qns_llcc_pcie_crm_hw_0,
++	[MASTER_MNOC_HF_MEM_NOC_DISP_CRM_SW_0] = &qnm_mnoc_hf_disp_crm_sw_0,
++	[MASTER_ANOC_PCIE_GEM_NOC_DISP_CRM_SW_0] = &qnm_pcie_disp_crm_sw_0,
++	[SLAVE_LLCC_DISP_CRM_SW_0] = &qns_llcc_disp_crm_sw_0,
++	[MASTER_MNOC_HF_MEM_NOC_DISP_CRM_HW_0] = &qnm_mnoc_hf_disp_crm_hw_0,
++	[MASTER_ANOC_PCIE_GEM_NOC_DISP_CRM_HW_0] = &qnm_pcie_disp_crm_hw_0,
++	[SLAVE_LLCC_DISP_CRM_HW_0] = &qns_llcc_disp_crm_hw_0,
++	[MASTER_MNOC_HF_MEM_NOC_DISP_CRM_HW_1] = &qnm_mnoc_hf_disp_crm_hw_1,
++	[MASTER_ANOC_PCIE_GEM_NOC_DISP_CRM_HW_1] = &qnm_pcie_disp_crm_hw_1,
++	[SLAVE_LLCC_DISP_CRM_HW_1] = &qns_llcc_disp_crm_hw_1,
++	[MASTER_MNOC_HF_MEM_NOC_DISP_CRM_HW_2] = &qnm_mnoc_hf_disp_crm_hw_2,
++	[MASTER_ANOC_PCIE_GEM_NOC_DISP_CRM_HW_2] = &qnm_pcie_disp_crm_hw_2,
++	[SLAVE_LLCC_DISP_CRM_HW_2] = &qns_llcc_disp_crm_hw_2,
++	[MASTER_MNOC_HF_MEM_NOC_DISP_CRM_HW_3] = &qnm_mnoc_hf_disp_crm_hw_3,
++	[MASTER_ANOC_PCIE_GEM_NOC_DISP_CRM_HW_3] = &qnm_pcie_disp_crm_hw_3,
++	[SLAVE_LLCC_DISP_CRM_HW_3] = &qns_llcc_disp_crm_hw_3,
++	[MASTER_MNOC_HF_MEM_NOC_DISP_CRM_HW_4] = &qnm_mnoc_hf_disp_crm_hw_4,
++	[MASTER_ANOC_PCIE_GEM_NOC_DISP_CRM_HW_4] = &qnm_pcie_disp_crm_hw_4,
++	[SLAVE_LLCC_DISP_CRM_HW_4] = &qns_llcc_disp_crm_hw_4,
++	[MASTER_MNOC_HF_MEM_NOC_DISP_CRM_HW_5] = &qnm_mnoc_hf_disp_crm_hw_5,
++	[MASTER_ANOC_PCIE_GEM_NOC_DISP_CRM_HW_5] = &qnm_pcie_disp_crm_hw_5,
++	[SLAVE_LLCC_DISP_CRM_HW_5] = &qns_llcc_disp_crm_hw_5,
++};
++
++static const struct qcom_icc_desc sm8735_gem_noc = {
++	.nodes = gem_noc_nodes,
++	.num_nodes = ARRAY_SIZE(gem_noc_nodes),
++	.bcms = gem_noc_bcms,
++	.num_bcms = ARRAY_SIZE(gem_noc_bcms),
++};
++
++static struct qcom_icc_bcm * const lpass_ag_noc_bcms[] = {
++};
++
++static struct qcom_icc_node * const lpass_ag_noc_nodes[] = {
++	[MASTER_LPIAON_NOC] = &qnm_lpiaon_noc,
++	[SLAVE_LPASS_GEM_NOC] = &qns_lpass_ag_noc_gemnoc,
++};
++
++static const struct qcom_icc_desc sm8735_lpass_ag_noc = {
++	.nodes = lpass_ag_noc_nodes,
++	.num_nodes = ARRAY_SIZE(lpass_ag_noc_nodes),
++	.bcms = lpass_ag_noc_bcms,
++	.num_bcms = ARRAY_SIZE(lpass_ag_noc_bcms),
++};
++
++static struct qcom_icc_bcm * const lpass_lpiaon_noc_bcms[] = {
++	&bcm_lp0,
++};
++
++static struct qcom_icc_node * const lpass_lpiaon_noc_nodes[] = {
++	[MASTER_LPASS_LPINOC] = &qnm_lpass_lpinoc,
++	[SLAVE_LPIAON_NOC_LPASS_AG_NOC] = &qns_lpass_aggnoc,
++};
++
++static const struct qcom_icc_desc sm8735_lpass_lpiaon_noc = {
++	.nodes = lpass_lpiaon_noc_nodes,
++	.num_nodes = ARRAY_SIZE(lpass_lpiaon_noc_nodes),
++	.bcms = lpass_lpiaon_noc_bcms,
++	.num_bcms = ARRAY_SIZE(lpass_lpiaon_noc_bcms),
++};
++
++static struct qcom_icc_bcm * const lpass_lpicx_noc_bcms[] = {
++};
++
++static struct qcom_icc_node * const lpass_lpicx_noc_nodes[] = {
++	[MASTER_LPASS_PROC] = &qxm_lpinoc_dsp_axim,
++	[SLAVE_LPICX_NOC_LPIAON_NOC] = &qns_lpi_aon_noc,
++};
++
++static const struct qcom_icc_desc sm8735_lpass_lpicx_noc = {
++	.nodes = lpass_lpicx_noc_nodes,
++	.num_nodes = ARRAY_SIZE(lpass_lpicx_noc_nodes),
++	.bcms = lpass_lpicx_noc_bcms,
++	.num_bcms = ARRAY_SIZE(lpass_lpicx_noc_bcms),
++};
++
++static struct qcom_icc_bcm * const mc_virt_bcms[] = {
++	&bcm_acv,
++	&bcm_mc0,
++};
++
++static struct qcom_icc_node * const mc_virt_nodes[] = {
++	[MASTER_LLCC] = &llcc_mc,
++	[SLAVE_EBI1] = &ebi,
++	[MASTER_LLCC_CAM_IFE_0] = &llcc_mc_cam_ife_0,
++	[SLAVE_EBI1_CAM_IFE_0] = &ebi_cam_ife_0,
++	[MASTER_LLCC_CAM_IFE_1] = &llcc_mc_cam_ife_1,
++	[SLAVE_EBI1_CAM_IFE_1] = &ebi_cam_ife_1,
++	[MASTER_LLCC_CAM_IFE_2] = &llcc_mc_cam_ife_2,
++	[SLAVE_EBI1_CAM_IFE_2] = &ebi_cam_ife_2,
++	[MASTER_LLCC_PCIE_CRM_HW_0] = &llcc_mc_pcie_crm_hw_0,
++	[SLAVE_EBI1_PCIE_CRM_HW_0] = &ebi_pcie_crm_hw_0,
++	[MASTER_LLCC_DISP_CRM_SW_0] = &llcc_mc_disp_crm_sw_0,
++	[SLAVE_EBI1_DISP_CRM_SW_0] = &ebi_disp_crm_sw_0,
++	[MASTER_LLCC_DISP_CRM_HW_0] = &llcc_mc_disp_crm_hw_0,
++	[SLAVE_EBI1_DISP_CRM_HW_0] = &ebi_disp_crm_hw_0,
++	[MASTER_LLCC_DISP_CRM_HW_1] = &llcc_mc_disp_crm_hw_1,
++	[SLAVE_EBI1_DISP_CRM_HW_1] = &ebi_disp_crm_hw_1,
++	[MASTER_LLCC_DISP_CRM_HW_2] = &llcc_mc_disp_crm_hw_2,
++	[SLAVE_EBI1_DISP_CRM_HW_2] = &ebi_disp_crm_hw_2,
++	[MASTER_LLCC_DISP_CRM_HW_3] = &llcc_mc_disp_crm_hw_3,
++	[SLAVE_EBI1_DISP_CRM_HW_3] = &ebi_disp_crm_hw_3,
++	[MASTER_LLCC_DISP_CRM_HW_4] = &llcc_mc_disp_crm_hw_4,
++	[SLAVE_EBI1_DISP_CRM_HW_4] = &ebi_disp_crm_hw_4,
++	[MASTER_LLCC_DISP_CRM_HW_5] = &llcc_mc_disp_crm_hw_5,
++	[SLAVE_EBI1_DISP_CRM_HW_5] = &ebi_disp_crm_hw_5,
++};
++
++static const struct qcom_icc_desc sm8735_mc_virt = {
++	.nodes = mc_virt_nodes,
++	.num_nodes = ARRAY_SIZE(mc_virt_nodes),
++	.bcms = mc_virt_bcms,
++	.num_bcms = ARRAY_SIZE(mc_virt_bcms),
++};
++
++static struct qcom_icc_bcm * const mmss_noc_bcms[] = {
++	&bcm_mm0,
++	&bcm_mm1,
++};
++
++static struct qcom_icc_node * const mmss_noc_nodes[] = {
++	[MASTER_CAMNOC_HF] = &qnm_camnoc_hf,
++	[MASTER_CAMNOC_NRT_ICP_SF] = &qnm_camnoc_nrt_icp_sf,
++	[MASTER_CAMNOC_RT_CDM_SF] = &qnm_camnoc_rt_cdm_sf,
++	[MASTER_CAMNOC_SF] = &qnm_camnoc_sf,
++	[MASTER_MDP] = &qnm_mdp,
++	[MASTER_VIDEO_CV_PROC] = &qnm_video_cv_cpu,
++	[MASTER_VIDEO_EVA] = &qnm_video_eva,
++	[MASTER_VIDEO_MVP] = &qnm_video_mvp,
++	[MASTER_VIDEO_V_PROC] = &qnm_video_v_cpu,
++	[MASTER_CNOC_MNOC_HF_CFG] = &qsm_hf_mnoc_cfg,
++	[MASTER_CNOC_MNOC_SF_CFG] = &qsm_sf_mnoc_cfg,
++	[SLAVE_MNOC_HF_MEM_NOC] = &qns_mem_noc_hf,
++	[SLAVE_MNOC_SF_MEM_NOC] = &qns_mem_noc_sf,
++	[SLAVE_SERVICE_MNOC_HF] = &srvc_mnoc_hf,
++	[SLAVE_SERVICE_MNOC_SF] = &srvc_mnoc_sf,
++	[MASTER_CAMNOC_HF_CAM_IFE_0] = &qnm_camnoc_hf_cam_ife_0,
++	[MASTER_CAMNOC_NRT_ICP_SF_CAM_IFE_0] = &qnm_camnoc_nrt_icp_sf_cam_ife_0,
++	[MASTER_CAMNOC_RT_CDM_SF_CAM_IFE_0] = &qnm_camnoc_rt_cdm_sf_cam_ife_0,
++	[MASTER_CAMNOC_SF_CAM_IFE_0] = &qnm_camnoc_sf_cam_ife_0,
++	[SLAVE_MNOC_HF_MEM_NOC_CAM_IFE_0] = &qns_mem_noc_hf_cam_ife_0,
++	[SLAVE_MNOC_SF_MEM_NOC_CAM_IFE_0] = &qns_mem_noc_sf_cam_ife_0,
++	[MASTER_CAMNOC_HF_CAM_IFE_1] = &qnm_camnoc_hf_cam_ife_1,
++	[MASTER_CAMNOC_NRT_ICP_SF_CAM_IFE_1] = &qnm_camnoc_nrt_icp_sf_cam_ife_1,
++	[MASTER_CAMNOC_RT_CDM_SF_CAM_IFE_1] = &qnm_camnoc_rt_cdm_sf_cam_ife_1,
++	[MASTER_CAMNOC_SF_CAM_IFE_1] = &qnm_camnoc_sf_cam_ife_1,
++	[SLAVE_MNOC_HF_MEM_NOC_CAM_IFE_1] = &qns_mem_noc_hf_cam_ife_1,
++	[SLAVE_MNOC_SF_MEM_NOC_CAM_IFE_1] = &qns_mem_noc_sf_cam_ife_1,
++	[MASTER_CAMNOC_HF_CAM_IFE_2] = &qnm_camnoc_hf_cam_ife_2,
++	[MASTER_CAMNOC_NRT_ICP_SF_CAM_IFE_2] = &qnm_camnoc_nrt_icp_sf_cam_ife_2,
++	[MASTER_CAMNOC_RT_CDM_SF_CAM_IFE_2] = &qnm_camnoc_rt_cdm_sf_cam_ife_2,
++	[MASTER_CAMNOC_SF_CAM_IFE_2] = &qnm_camnoc_sf_cam_ife_2,
++	[SLAVE_MNOC_HF_MEM_NOC_CAM_IFE_2] = &qns_mem_noc_hf_cam_ife_2,
++	[SLAVE_MNOC_SF_MEM_NOC_CAM_IFE_2] = &qns_mem_noc_sf_cam_ife_2,
++	[MASTER_MDP_DISP_CRM_SW_0] = &qnm_mdp_disp_crm_sw_0,
++	[SLAVE_MNOC_HF_MEM_NOC_DISP_CRM_SW_0] = &qns_mem_noc_hf_disp_crm_sw_0,
++	[MASTER_MDP_DISP_CRM_HW_0] = &qnm_mdp_disp_crm_hw_0,
++	[SLAVE_MNOC_HF_MEM_NOC_DISP_CRM_HW_0] = &qns_mem_noc_hf_disp_crm_hw_0,
++	[MASTER_MDP_DISP_CRM_HW_1] = &qnm_mdp_disp_crm_hw_1,
++	[SLAVE_MNOC_HF_MEM_NOC_DISP_CRM_HW_1] = &qns_mem_noc_hf_disp_crm_hw_1,
++	[MASTER_MDP_DISP_CRM_HW_2] = &qnm_mdp_disp_crm_hw_2,
++	[SLAVE_MNOC_HF_MEM_NOC_DISP_CRM_HW_2] = &qns_mem_noc_hf_disp_crm_hw_2,
++	[MASTER_MDP_DISP_CRM_HW_3] = &qnm_mdp_disp_crm_hw_3,
++	[SLAVE_MNOC_HF_MEM_NOC_DISP_CRM_HW_3] = &qns_mem_noc_hf_disp_crm_hw_3,
++	[MASTER_MDP_DISP_CRM_HW_4] = &qnm_mdp_disp_crm_hw_4,
++	[SLAVE_MNOC_HF_MEM_NOC_DISP_CRM_HW_4] = &qns_mem_noc_hf_disp_crm_hw_4,
++	[MASTER_MDP_DISP_CRM_HW_5] = &qnm_mdp_disp_crm_hw_5,
++	[SLAVE_MNOC_HF_MEM_NOC_DISP_CRM_HW_5] = &qns_mem_noc_hf_disp_crm_hw_5,
++};
++
++static const struct qcom_icc_desc sm8735_mmss_noc = {
++	.nodes = mmss_noc_nodes,
++	.num_nodes = ARRAY_SIZE(mmss_noc_nodes),
++	.bcms = mmss_noc_bcms,
++	.num_bcms = ARRAY_SIZE(mmss_noc_bcms),
++};
++
++static struct qcom_icc_bcm * const nsp_noc_bcms[] = {
++	&bcm_co0,
++};
++
++static struct qcom_icc_node * const nsp_noc_nodes[] = {
++	[MASTER_CDSP_PROC] = &qxm_nsp,
++	[SLAVE_CDSP_MEM_NOC] = &qns_nsp_gemnoc,
++};
++
++static const struct qcom_icc_desc sm8735_nsp_noc = {
++	.nodes = nsp_noc_nodes,
++	.num_nodes = ARRAY_SIZE(nsp_noc_nodes),
++	.bcms = nsp_noc_bcms,
++	.num_bcms = ARRAY_SIZE(nsp_noc_bcms),
++};
++
++static struct qcom_icc_bcm * const pcie_anoc_bcms[] = {
++	&bcm_sn4,
++};
++
++static struct qcom_icc_node * const pcie_anoc_nodes[] = {
++	[MASTER_PCIE_ANOC_CFG] = &qsm_pcie_anoc_cfg,
++	[MASTER_PCIE_0] = &xm_pcie3,
++	[SLAVE_ANOC_PCIE_GEM_NOC] = &qns_pcie_mem_noc,
++	[SLAVE_SERVICE_PCIE_ANOC] = &srvc_pcie_aggre_noc,
++	[MASTER_PCIE_0_PCIE_CRM_HW_0] = &xm_pcie3_pcie_crm_hw_0,
++	[SLAVE_ANOC_PCIE_GEM_NOC_PCIE_CRM_HW_0] = &qns_pcie_mem_noc_pcie_crm_hw_0,
++};
++
++static const struct qcom_icc_desc sm8735_pcie_anoc = {
++	.nodes = pcie_anoc_nodes,
++	.num_nodes = ARRAY_SIZE(pcie_anoc_nodes),
++	.bcms = pcie_anoc_bcms,
++	.num_bcms = ARRAY_SIZE(pcie_anoc_bcms),
++};
++
++static struct qcom_icc_bcm * const system_noc_bcms[] = {
++	&bcm_sn0,
++	&bcm_sn2,
++	&bcm_sn3,
++};
++
++static struct qcom_icc_node * const system_noc_nodes[] = {
++	[MASTER_A1NOC_SNOC] = &qnm_aggre1_noc,
++	[MASTER_A2NOC_SNOC] = &qnm_aggre2_noc,
++	[MASTER_CNOC_SNOC] = &qnm_cnoc_data,
++	[MASTER_NSINOC_SNOC] = &qnm_nsinoc_snoc,
++	[SLAVE_SNOC_GEM_NOC_SF] = &qns_gemnoc_sf,
++};
++
++static const struct qcom_icc_desc sm8735_system_noc = {
++	.nodes = system_noc_nodes,
++	.num_nodes = ARRAY_SIZE(system_noc_nodes),
++	.bcms = system_noc_bcms,
++	.num_bcms = ARRAY_SIZE(system_noc_bcms),
++};
++
++static const struct of_device_id qnoc_of_match[] = {
++	{ .compatible = "qcom,sm8735-aggre1-noc", .data = &sm8735_aggre1_noc },
++	{ .compatible = "qcom,sm8735-aggre2-noc", .data = &sm8735_aggre2_noc },
++	{ .compatible = "qcom,sm8735-clk-virt", .data = &sm8735_clk_virt },
++	{ .compatible = "qcom,sm8735-config-noc", .data = &sm8735_cnoc_cfg },
++	{ .compatible = "qcom,sm8735-cnoc-main", .data = &sm8735_cnoc_main },
++	{ .compatible = "qcom,sm8735-gem-noc", .data = &sm8735_gem_noc },
++	{ .compatible = "qcom,sm8735-lpass-ag-noc", .data = &sm8735_lpass_ag_noc },
++	{ .compatible = "qcom,sm8735-lpass-lpiaon-noc", .data = &sm8735_lpass_lpiaon_noc },
++	{ .compatible = "qcom,sm8735-lpass-lpicx-noc", .data = &sm8735_lpass_lpicx_noc },
++	{ .compatible = "qcom,sm8735-mc-virt", .data = &sm8735_mc_virt },
++	{ .compatible = "qcom,sm8735-mmss-noc", .data = &sm8735_mmss_noc },
++	{ .compatible = "qcom,sm8735-nsp-noc", .data = &sm8735_nsp_noc },
++	{ .compatible = "qcom,sm8735-pcie-anoc", .data = &sm8735_pcie_anoc },
++	{ .compatible = "qcom,sm8735-system-noc", .data = &sm8735_system_noc },
++	{ }
++};
++MODULE_DEVICE_TABLE(of, qnoc_of_match);
++
++static struct platform_driver qnoc_driver = {
++	.probe = qcom_icc_rpmh_probe,
++	.remove = qcom_icc_rpmh_remove,
++	.driver = {
++		.name = "qnoc-sm8735",
++		.of_match_table = qnoc_of_match,
++		.sync_state = icc_sync_state,
++	},
++};
++
++static int __init qnoc_driver_init(void)
++{
++	return platform_driver_register(&qnoc_driver);
++}
++core_initcall(qnoc_driver_init);
++
++static void __exit qnoc_driver_exit(void)
++{
++	platform_driver_unregister(&qnoc_driver);
++}
++module_exit(qnoc_driver_exit);
++
++MODULE_DESCRIPTION("SM8735 NoC driver");
++MODULE_LICENSE("GPL");
+diff --git a/drivers/pinctrl/qcom/pinctrl-sm8735.c b/drivers/pinctrl/qcom/pinctrl-sm8735.c
+index e350af113..e1ff66e2f 100644
+--- a/drivers/pinctrl/qcom/pinctrl-sm8735.c
++++ b/drivers/pinctrl/qcom/pinctrl-sm8735.c
+@@ -1592,7 +1592,7 @@ static const char *const wcn_sw_ctrl_groups[] = {
+ };
+ 
+ static const struct pinfunction tuna_functions[] = {
+-	MSM_PIN_FUNCTION(gpio),
++	MSM_GPIO_PIN_FUNCTION(gpio),
+ 	MSM_PIN_FUNCTION(HOST2WLAN_SOL),
+ 	MSM_PIN_FUNCTION(RESOUT_GPIO_N),
+ 	MSM_PIN_FUNCTION(SDC2_CLK),
+diff --git a/drivers/regulator/qcom-rpmh-regulator.c b/drivers/regulator/qcom-rpmh-regulator.c
+index 0290f7fd0..32b23444f 100644
+--- a/drivers/regulator/qcom-rpmh-regulator.c
++++ b/drivers/regulator/qcom-rpmh-regulator.c
+@@ -1426,6 +1426,36 @@ static const struct rpmh_vreg_init_data pm8450_vreg_data[] = {
+ 	{}
+ };
+ 
++static const struct rpmh_vreg_init_data pmxr2230_vreg_data[] = {
++	RPMH_VREG("smps1",  SMPS, 1,  &pmic5_ftsmps525,  "vdd-s1"),
++	RPMH_VREG("smps2",  SMPS, 2,  &pmic5_ftsmps525,  "vdd-s2"),
++	RPMH_VREG("smps3",  SMPS, 3,  &pmic5_ftsmps525,  "vdd-s3"),
++	RPMH_VREG("ldo1",   LDO,  1,  &pmic5_nldo515,    "vdd-l1"),
++	RPMH_VREG("ldo2",   LDO,  2,  &pmic5_nldo515,    "vdd-l2"),
++	RPMH_VREG("ldo3",   LDO,  3,  &pmic5_nldo515,    "vdd-l3"),
++	RPMH_VREG("ldo4",   LDO,  4,  &pmic5_nldo515,    "vdd-l4"),
++	RPMH_VREG("ldo5",   LDO,  5,  &pmic5_nldo515,    "vdd-l5"),
++	RPMH_VREG("ldo6",   LDO,  6,  &pmic5_nldo515,    "vdd-l6"),
++	RPMH_VREG("ldo7",   LDO,  7,  &pmic5_pldo,       "vdd-l7"),
++	RPMH_VREG("ldo8",   LDO,  8,  &pmic5_pldo,       "vdd-l8"),
++	RPMH_VREG("ldo9",   LDO,  9,  &pmic5_nldo515,    "vdd-l9"),
++	RPMH_VREG("ldo10",  LDO,  10, &pmic5_nldo515,    "vdd-l10"),
++	RPMH_VREG("ldo11",  LDO,  11, &pmic5_nldo515,    "vdd-l11"),
++	RPMH_VREG("ldo12",  LDO,  12, &pmic5_pldo,       "vdd-l12"),
++	RPMH_VREG("ldo13",  LDO,  13, &pmic5_pldo,       "vdd-l13"),
++	RPMH_VREG("ldo14",  LDO,  14, &pmic5_pldo,       "vdd-l14"),
++	RPMH_VREG("ldo15",  LDO,  15, &pmic5_pldo,       "vdd-l15"),
++	RPMH_VREG("ldo16",  LDO,  16, &pmic5_pldo,       "vdd-l16"),
++	RPMH_VREG("ldo17",  LDO,  17, &pmic5_pldo,       "vdd-l17"),
++	RPMH_VREG("ldo18",  LDO,  18, &pmic5_pldo,       "vdd-l18"),
++	RPMH_VREG("ldo19",  LDO,  19, &pmic5_pldo,       "vdd-l19"),
++	RPMH_VREG("ldo20",  LDO,  20, &pmic5_pldo,       "vdd-l20"),
++	RPMH_VREG("ldo21",  LDO,  21, &pmic5_pldo,       "vdd-l21"),
++	RPMH_VREG("ldo22",  LDO,  22, &pmic5_pldo,       "vdd-l22"),
++	RPMH_VREG("ldo23",  LDO,  23, &pmic5_pldo,       "vdd-l23"),
++	{}
++};
++
+ static const struct rpmh_vreg_init_data pm8550_vreg_data[] = {
+ 	RPMH_VREG("ldo1",   LDO,  1,  &pmic5_nldo515,    "vdd-l1-l4-l10"),
+ 	RPMH_VREG("ldo2",   LDO,  2,  &pmic5_pldo,       "vdd-l2-l13-l14"),
+@@ -2008,6 +2038,10 @@ static const struct of_device_id __maybe_unused rpmh_regulator_match_table[] = {
+ 		.compatible = "qcom,pm8450-rpmh-regulators",
+ 		.data = pm8450_vreg_data,
+ 	},
++	{
++		.compatible = "qcom,pmxr2230-rpmh-regulators",
++		.data = pmxr2230_vreg_data,
++	},
+ 	{
+ 		.compatible = "qcom,pm8550-rpmh-regulators",
+ 		.data = pm8550_vreg_data,
+diff --git a/include/dt-bindings/interconnect/qcom,sm8735-rpmh.h b/include/dt-bindings/interconnect/qcom,sm8735-rpmh.h
+new file mode 100644
+index 000000000..cb8349038
+--- /dev/null
++++ b/include/dt-bindings/interconnect/qcom,sm8735-rpmh.h
+@@ -0,0 +1,244 @@
++/* SPDX-License-Identifier: (GPL-2.0-only OR BSD-2-Clause) */
++/*
++ * Qualcomm SM8735 (Tuna) interconnect IDs
++ * Copyright (c) 2024-2025, Qualcomm Innovation Center, Inc. All rights reserved.
++ */
++
++#ifndef __DT_BINDINGS_INTERCONNECT_QCOM_SM8735_H
++#define __DT_BINDINGS_INTERCONNECT_QCOM_SM8735_H
++
++/* aggre1_noc */
++#define MASTER_QSPI_0				0
++#define MASTER_QUP_1				1
++#define MASTER_SDCC_2				2
++#define MASTER_UFS_MEM				3
++#define MASTER_USB3_0				4
++#define SLAVE_A1NOC_SNOC				5
++
++/* aggre2_noc */
++#define MASTER_QUP_2				0
++#define MASTER_CRYPTO				1
++#define MASTER_IPA				2
++#define MASTER_SOCCP_AGGR_NOC				3
++#define MASTER_QDSS_ETR				4
++#define MASTER_QDSS_ETR_1				5
++#define SLAVE_A2NOC_SNOC				6
++
++/* clk_virt */
++#define MASTER_QUP_CORE_1				0
++#define MASTER_QUP_CORE_2				1
++#define SLAVE_QUP_CORE_1				2
++#define SLAVE_QUP_CORE_2				3
++#define MASTER_IPA_CORE_PCIE_CRM_HW_0				4
++#define SLAVE_IPA_CORE_PCIE_CRM_HW_0				5
++
++/* cnoc_cfg */
++#define MASTER_CNOC_CFG				0
++#define SLAVE_AHB2PHY_SOUTH				1
++#define SLAVE_AHB2PHY_NORTH				2
++#define SLAVE_CAMERA_CFG				3
++#define SLAVE_CLK_CTL				4
++#define SLAVE_CRYPTO_0_CFG				5
++#define SLAVE_DISPLAY_CFG				6
++#define SLAVE_EVA_CFG				7
++#define SLAVE_GFX3D_CFG				8
++#define SLAVE_I3C_IBI0_CFG				9
++#define SLAVE_I3C_IBI1_CFG				10
++#define SLAVE_IMEM_CFG				11
++#define SLAVE_CNOC_MSS				12
++#define SLAVE_PCIE_CFG				13
++#define SLAVE_PRNG				14
++#define SLAVE_QDSS_CFG				15
++#define SLAVE_QSPI_0				16
++#define SLAVE_QUP_1				17
++#define SLAVE_QUP_2				18
++#define SLAVE_SDCC_2				19
++#define SLAVE_TCSR				20
++#define SLAVE_TLMM				21
++#define SLAVE_UFS_MEM_CFG				22
++#define SLAVE_USB3_0				23
++#define SLAVE_VENUS_CFG				24
++#define SLAVE_VSENSE_CTRL_CFG				25
++#define SLAVE_CNOC_MNOC_HF_CFG				26
++#define SLAVE_CNOC_MNOC_SF_CFG				27
++#define SLAVE_PCIE_ANOC_CFG				28
++#define SLAVE_QDSS_STM				29
++#define SLAVE_TCU				30
++
++/* cnoc_main */
++#define MASTER_GEM_NOC_CNOC				0
++#define MASTER_GEM_NOC_PCIE_SNOC				1
++#define SLAVE_AOSS				2
++#define SLAVE_IPA_CFG				3
++#define SLAVE_IPC_ROUTER_CFG				4
++#define SLAVE_SOCCP				5
++#define SLAVE_TME_CFG				6
++#define SLAVE_APPSS				7
++#define SLAVE_CNOC_CFG				8
++#define SLAVE_DDRSS_CFG				9
++#define SLAVE_BOOT_IMEM				10
++#define SLAVE_IMEM				11
++#define SLAVE_BOOT_IMEM_2				12
++#define SLAVE_SERVICE_CNOC				13
++#define SLAVE_PCIE_0				14
++
++/* gem_noc */
++#define MASTER_GPU_TCU				0
++#define MASTER_SYS_TCU				1
++#define MASTER_APPSS_PROC				2
++#define MASTER_GFX3D				3
++#define MASTER_LPASS_GEM_NOC				4
++#define MASTER_MSS_PROC				5
++#define MASTER_MNOC_HF_MEM_NOC				6
++#define MASTER_MNOC_SF_MEM_NOC				7
++#define MASTER_COMPUTE_NOC				8
++#define MASTER_ANOC_PCIE_GEM_NOC				9
++#define MASTER_SNOC_SF_MEM_NOC				10
++#define MASTER_WLAN_Q6				11
++#define MASTER_GIC				12
++#define SLAVE_GEM_NOC_CNOC				13
++#define SLAVE_LLCC				14
++#define SLAVE_MEM_NOC_PCIE_SNOC				15
++#define MASTER_MNOC_HF_MEM_NOC_CAM_IFE_0				16
++#define MASTER_MNOC_SF_MEM_NOC_CAM_IFE_0				17
++#define MASTER_ANOC_PCIE_GEM_NOC_CAM_IFE_0				18
++#define SLAVE_LLCC_CAM_IFE_0				19
++#define MASTER_MNOC_HF_MEM_NOC_CAM_IFE_1				20
++#define MASTER_MNOC_SF_MEM_NOC_CAM_IFE_1				21
++#define MASTER_ANOC_PCIE_GEM_NOC_CAM_IFE_1				22
++#define SLAVE_LLCC_CAM_IFE_1				23
++#define MASTER_MNOC_HF_MEM_NOC_CAM_IFE_2				24
++#define MASTER_MNOC_SF_MEM_NOC_CAM_IFE_2				25
++#define MASTER_ANOC_PCIE_GEM_NOC_CAM_IFE_2				26
++#define SLAVE_LLCC_CAM_IFE_2				27
++#define MASTER_ANOC_PCIE_GEM_NOC_PCIE_CRM_HW_0				28
++#define SLAVE_LLCC_PCIE_CRM_HW_0				29
++#define MASTER_MNOC_HF_MEM_NOC_DISP_CRM_SW_0				30
++#define MASTER_ANOC_PCIE_GEM_NOC_DISP_CRM_SW_0				31
++#define SLAVE_LLCC_DISP_CRM_SW_0				32
++#define MASTER_MNOC_HF_MEM_NOC_DISP_CRM_HW_0				33
++#define MASTER_ANOC_PCIE_GEM_NOC_DISP_CRM_HW_0				34
++#define SLAVE_LLCC_DISP_CRM_HW_0				35
++#define MASTER_MNOC_HF_MEM_NOC_DISP_CRM_HW_1				36
++#define MASTER_ANOC_PCIE_GEM_NOC_DISP_CRM_HW_1				37
++#define SLAVE_LLCC_DISP_CRM_HW_1				38
++#define MASTER_MNOC_HF_MEM_NOC_DISP_CRM_HW_2				39
++#define MASTER_ANOC_PCIE_GEM_NOC_DISP_CRM_HW_2				40
++#define SLAVE_LLCC_DISP_CRM_HW_2				41
++#define MASTER_MNOC_HF_MEM_NOC_DISP_CRM_HW_3				42
++#define MASTER_ANOC_PCIE_GEM_NOC_DISP_CRM_HW_3				43
++#define SLAVE_LLCC_DISP_CRM_HW_3				44
++#define MASTER_MNOC_HF_MEM_NOC_DISP_CRM_HW_4				45
++#define MASTER_ANOC_PCIE_GEM_NOC_DISP_CRM_HW_4				46
++#define SLAVE_LLCC_DISP_CRM_HW_4				47
++#define MASTER_MNOC_HF_MEM_NOC_DISP_CRM_HW_5				48
++#define MASTER_ANOC_PCIE_GEM_NOC_DISP_CRM_HW_5				49
++#define SLAVE_LLCC_DISP_CRM_HW_5				50
++
++/* lpass_ag_noc */
++#define MASTER_LPIAON_NOC				0
++#define SLAVE_LPASS_GEM_NOC				1
++
++/* lpass_lpiaon_noc */
++#define MASTER_LPASS_LPINOC				0
++#define SLAVE_LPIAON_NOC_LPASS_AG_NOC				1
++
++/* lpass_lpicx_noc */
++#define MASTER_LPASS_PROC				0
++#define SLAVE_LPICX_NOC_LPIAON_NOC				1
++
++/* mc_virt */
++#define MASTER_LLCC				0
++#define SLAVE_EBI1				1
++#define MASTER_LLCC_CAM_IFE_0				2
++#define SLAVE_EBI1_CAM_IFE_0				3
++#define MASTER_LLCC_CAM_IFE_1				4
++#define SLAVE_EBI1_CAM_IFE_1				5
++#define MASTER_LLCC_CAM_IFE_2				6
++#define SLAVE_EBI1_CAM_IFE_2				7
++#define MASTER_LLCC_PCIE_CRM_HW_0				8
++#define SLAVE_EBI1_PCIE_CRM_HW_0				9
++#define MASTER_LLCC_DISP_CRM_SW_0				10
++#define SLAVE_EBI1_DISP_CRM_SW_0				11
++#define MASTER_LLCC_DISP_CRM_HW_0				12
++#define SLAVE_EBI1_DISP_CRM_HW_0				13
++#define MASTER_LLCC_DISP_CRM_HW_1				14
++#define SLAVE_EBI1_DISP_CRM_HW_1				15
++#define MASTER_LLCC_DISP_CRM_HW_2				16
++#define SLAVE_EBI1_DISP_CRM_HW_2				17
++#define MASTER_LLCC_DISP_CRM_HW_3				18
++#define SLAVE_EBI1_DISP_CRM_HW_3				19
++#define MASTER_LLCC_DISP_CRM_HW_4				20
++#define SLAVE_EBI1_DISP_CRM_HW_4				21
++#define MASTER_LLCC_DISP_CRM_HW_5				22
++#define SLAVE_EBI1_DISP_CRM_HW_5				23
++
++/* mmss_noc */
++#define MASTER_CAMNOC_HF				0
++#define MASTER_CAMNOC_NRT_ICP_SF				1
++#define MASTER_CAMNOC_RT_CDM_SF				2
++#define MASTER_CAMNOC_SF				3
++#define MASTER_MDP				4
++#define MASTER_VIDEO_CV_PROC				5
++#define MASTER_VIDEO_EVA				6
++#define MASTER_VIDEO_MVP				7
++#define MASTER_VIDEO_V_PROC				8
++#define MASTER_CNOC_MNOC_HF_CFG				9
++#define MASTER_CNOC_MNOC_SF_CFG				10
++#define SLAVE_MNOC_HF_MEM_NOC				11
++#define SLAVE_MNOC_SF_MEM_NOC				12
++#define SLAVE_SERVICE_MNOC_HF				13
++#define SLAVE_SERVICE_MNOC_SF				14
++#define MASTER_CAMNOC_HF_CAM_IFE_0				15
++#define MASTER_CAMNOC_NRT_ICP_SF_CAM_IFE_0				16
++#define MASTER_CAMNOC_RT_CDM_SF_CAM_IFE_0				17
++#define MASTER_CAMNOC_SF_CAM_IFE_0				18
++#define SLAVE_MNOC_HF_MEM_NOC_CAM_IFE_0				19
++#define SLAVE_MNOC_SF_MEM_NOC_CAM_IFE_0				20
++#define MASTER_CAMNOC_HF_CAM_IFE_1				21
++#define MASTER_CAMNOC_NRT_ICP_SF_CAM_IFE_1				22
++#define MASTER_CAMNOC_RT_CDM_SF_CAM_IFE_1				23
++#define MASTER_CAMNOC_SF_CAM_IFE_1				24
++#define SLAVE_MNOC_HF_MEM_NOC_CAM_IFE_1				25
++#define SLAVE_MNOC_SF_MEM_NOC_CAM_IFE_1				26
++#define MASTER_CAMNOC_HF_CAM_IFE_2				27
++#define MASTER_CAMNOC_NRT_ICP_SF_CAM_IFE_2				28
++#define MASTER_CAMNOC_RT_CDM_SF_CAM_IFE_2				29
++#define MASTER_CAMNOC_SF_CAM_IFE_2				30
++#define SLAVE_MNOC_HF_MEM_NOC_CAM_IFE_2				31
++#define SLAVE_MNOC_SF_MEM_NOC_CAM_IFE_2				32
++#define MASTER_MDP_DISP_CRM_SW_0				33
++#define SLAVE_MNOC_HF_MEM_NOC_DISP_CRM_SW_0				34
++#define MASTER_MDP_DISP_CRM_HW_0				35
++#define SLAVE_MNOC_HF_MEM_NOC_DISP_CRM_HW_0				36
++#define MASTER_MDP_DISP_CRM_HW_1				37
++#define SLAVE_MNOC_HF_MEM_NOC_DISP_CRM_HW_1				38
++#define MASTER_MDP_DISP_CRM_HW_2				39
++#define SLAVE_MNOC_HF_MEM_NOC_DISP_CRM_HW_2				40
++#define MASTER_MDP_DISP_CRM_HW_3				41
++#define SLAVE_MNOC_HF_MEM_NOC_DISP_CRM_HW_3				42
++#define MASTER_MDP_DISP_CRM_HW_4				43
++#define SLAVE_MNOC_HF_MEM_NOC_DISP_CRM_HW_4				44
++#define MASTER_MDP_DISP_CRM_HW_5				45
++#define SLAVE_MNOC_HF_MEM_NOC_DISP_CRM_HW_5				46
++
++/* nsp_noc */
++#define MASTER_CDSP_PROC				0
++#define SLAVE_CDSP_MEM_NOC				1
++
++/* pcie_anoc */
++#define MASTER_PCIE_ANOC_CFG				0
++#define MASTER_PCIE_0				1
++#define SLAVE_ANOC_PCIE_GEM_NOC				2
++#define SLAVE_SERVICE_PCIE_ANOC				3
++#define MASTER_PCIE_0_PCIE_CRM_HW_0				4
++#define SLAVE_ANOC_PCIE_GEM_NOC_PCIE_CRM_HW_0				5
++
++/* system_noc */
++#define MASTER_A1NOC_SNOC				0
++#define MASTER_A2NOC_SNOC				1
++#define MASTER_CNOC_SNOC				2
++#define MASTER_NSINOC_SNOC				3
++#define SLAVE_SNOC_GEM_NOC_SF				4
++
++#endif
+-- 
+2.43.0
+

@@ -1,0 +1,1335 @@
+From 05c2b8adf4ac7719fb9e1f69841e1d02c4105455 Mon Sep 17 00:00:00 2001
+From: yupei-dev <yupei-dev@localhost>
+Date: Tue, 22 Dec 2026 11:25:13 +0800
+Subject: [PATCH 1/2] arm64: dts: qcom: sm8735-xiaomi-yupei: add integrated
+ WCN7750 wifi@17110040 node
+
+---
+ .../boot/dts/qcom/sm8735-xiaomi-yupei.dts     | 28 ++++++++++-
+ arch/arm64/boot/dts/qcom/sm8735.dtsi          | 46 +++++++++++++++++++
+ 2 files changed, 73 insertions(+), 1 deletion(-)
+
+diff --git a/arch/arm64/boot/dts/qcom/sm8735-xiaomi-yupei.dts b/arch/arm64/boot/dts/qcom/sm8735-xiaomi-yupei.dts
+index 77bd17139..3e60fbc50 100644
+--- a/arch/arm64/boot/dts/qcom/sm8735-xiaomi-yupei.dts
++++ b/arch/arm64/boot/dts/qcom/sm8735-xiaomi-yupei.dts
+@@ -812,6 +812,25 @@ &remoteproc_wpss {
+ 	status = "okay";
+ };
+ 
++&wifi {
++	clocks = <&rpmhcc RPMH_RF_CLK1>;
++	clock-names = "rf_clk1";
++
++	vdd-1.2-io-supply = <&vreg_l2g_1p2>;
++	vdd-1.8-io-supply = <&vreg_l3g_1p8>;
++	vdd-1.3-rfa-supply = <&vreg_s2b_1p2>;
++	vdd-1.8-xo-supply = <&vreg_s1b_1p8>;
++	vdd-cx-mx-supply = <&vreg_s3b_0p9>;
++	vdd-ipa-2p2-supply = <&vreg_s1g_2p2>;
++
++	pinctrl-0 = <&wlan_en_default>;
++	pinctrl-names = "default";
++
++	wlan-en-gpios = <&tlmm 35 GPIO_ACTIVE_HIGH>;
++
++	status = "okay";
++};
++
+ &pon_pwrkey {
+ 	status = "okay";
+ };
+@@ -888,10 +907,17 @@ charger_cp_int_default: charger-cp-int-default-state {
+ 
+ 	bt_sw_ctrl_default: bt-sw-ctrl-default-state {
+ 		pins = "gpio80";
+-		function = "gpio";
++		function = "wcn_sw_ctrl";
+ 		bias-pull-down;
+ 	};
+ 
++	wlan_en_default: wlan-en-default-state {
++		pins = "gpio35";
++		function = "gpio";
++		drive-strength = <2>;
++		bias-disable;
++	};
++
+ 	cdc_dmic_enable_active: cdc-dmic-enable-active-state {
+ 		pins = "gpio152";
+ 		function = "gpio";
+diff --git a/arch/arm64/boot/dts/qcom/sm8735.dtsi b/arch/arm64/boot/dts/qcom/sm8735.dtsi
+index 4b32f4a91..1a7604cd8 100644
+--- a/arch/arm64/boot/dts/qcom/sm8735.dtsi
++++ b/arch/arm64/boot/dts/qcom/sm8735.dtsi
+@@ -2632,6 +2632,52 @@ gic_its: msi-controller@17140000 {
+ 			};
+ 		};
+ 
++		wifi: wifi@17110040 {
++			compatible = "qcom,wcn7750-wifi";
++			reg = <0x0 0x17110040 0x0 0x0>;
++
++			iommus = <&apps_smmu 0x1400 0x1>;
++			dma-coherent;
++
++			interrupts = <GIC_SPI 768 IRQ_TYPE_EDGE_RISING>,
++				     <GIC_SPI 769 IRQ_TYPE_EDGE_RISING>,
++				     <GIC_SPI 770 IRQ_TYPE_EDGE_RISING>,
++				     <GIC_SPI 771 IRQ_TYPE_EDGE_RISING>,
++				     <GIC_SPI 772 IRQ_TYPE_EDGE_RISING>,
++				     <GIC_SPI 773 IRQ_TYPE_EDGE_RISING>,
++				     <GIC_SPI 774 IRQ_TYPE_EDGE_RISING>,
++				     <GIC_SPI 775 IRQ_TYPE_EDGE_RISING>,
++				     <GIC_SPI 776 IRQ_TYPE_EDGE_RISING>,
++				     <GIC_SPI 777 IRQ_TYPE_EDGE_RISING>,
++				     <GIC_SPI 778 IRQ_TYPE_EDGE_RISING>,
++				     <GIC_SPI 779 IRQ_TYPE_EDGE_RISING>,
++				     <GIC_SPI 780 IRQ_TYPE_EDGE_RISING>,
++				     <GIC_SPI 781 IRQ_TYPE_EDGE_RISING>,
++				     <GIC_SPI 782 IRQ_TYPE_EDGE_RISING>,
++				     <GIC_SPI 783 IRQ_TYPE_EDGE_RISING>,
++				     <GIC_SPI 784 IRQ_TYPE_EDGE_RISING>,
++				     <GIC_SPI 785 IRQ_TYPE_EDGE_RISING>,
++				     <GIC_SPI 786 IRQ_TYPE_EDGE_RISING>,
++				     <GIC_SPI 787 IRQ_TYPE_EDGE_RISING>,
++				     <GIC_SPI 788 IRQ_TYPE_EDGE_RISING>,
++				     <GIC_SPI 789 IRQ_TYPE_EDGE_RISING>,
++				     <GIC_SPI 790 IRQ_TYPE_EDGE_RISING>,
++				     <GIC_SPI 791 IRQ_TYPE_EDGE_RISING>,
++				     <GIC_SPI 792 IRQ_TYPE_EDGE_RISING>,
++				     <GIC_SPI 793 IRQ_TYPE_EDGE_RISING>,
++				     <GIC_SPI 794 IRQ_TYPE_EDGE_RISING>,
++				     <GIC_SPI 795 IRQ_TYPE_EDGE_RISING>,
++				     <GIC_SPI 796 IRQ_TYPE_EDGE_RISING>,
++				     <GIC_SPI 797 IRQ_TYPE_EDGE_RISING>,
++				     <GIC_SPI 798 IRQ_TYPE_EDGE_RISING>,
++				     <GIC_SPI 799 IRQ_TYPE_EDGE_RISING>;
++
++			memory-region = <&wlan_msa_mem>;
++			qcom,rproc = <&remoteproc_wpss>;
++
++			status = "disabled";
++		};
++
+ 		apps_rsc: rsc@17a00000 {
+ 			compatible = "qcom,rpmh-rsc";
+ 			reg = <0x0 0x17a00000 0x0 0x10000>,
+-- 
+2.43.0
+
+
+From cb90805f7cab39d2077592b4c067a40c199790af Mon Sep 17 00:00:00 2001
+From: yupei-dev <yupei-dev@localhost>
+Date: Tue, 22 Dec 2026 14:44:56 +0800
+Subject: [PATCH 2/2] wifi: ath12k: add integrated WCN7750 Hybrid-AHB support
+ for SM8735P (yupei)
+
+Add integrated WCN7750 (ATH12K_HW_WCN7750_HW10) Hybrid-AHB transport and
+QMI bring-up support for Xiaomi Pad 8 (SM8735P / yupei, WPSS remoteproc,
+no PCIe):
+
+- Hybrid-AHB transport (ahb.c/ahb.h/wifi7/ahb.c):
+  - Match "qcom,wcn7750-wifi" with WPSS remoteproc, 6 PMIC regulators,
+    RPMH_RF_CLK1, and wlan-en-gpios power sequencing.
+  - Map GICD_SETSPI_NSR (0x17110040) via dma_map_resource() for pseudo-MSI
+    with GIC INTID base (SPI + 32 = 800 for CE, 810 for DP) and register
+    10 CE + 18 DP SPI interrupts.
+  - Implement 512 KiB static BAR window mapping (0x00A00000->0x80000,
+    0x01B80000->0x100000, 0x00100000->0x180000) for dynamic BAR from QMI
+    DEVICE_INFO (0x41e00000, 2 MiB).
+- QMI bring-up (qmi.c/qmi.h):
+  - Support WCN7750 QMI service instance 3 and QMI_WLANFW_DEVICE_INFO_REQ
+    (0x004C) dynamic BAR discovery/ioremap.
+  - Fix missing .ei_array on qmi_wlanfw_host_cap_req_msg_v01_ei TLV 0x1F
+    (ddr_range) and populate WCN7750 HOST_CAP fields (CNSS_AUX_UC_SUPPORT,
+    host_build_type=2, ddr_range, MLO TLVs).
+  - Run REGDB -> BDF -> M3 -> AUX_UC -> QDSS config download chain to
+    trigger FW_INIT_DONE_IND (0x0038), followed by INI, WLAN_CFG, and
+    WLAN_MODE(MISSION).
+- Hardware params (core.h/wifi7/hal.c/wifi7/hw.c):
+  - Add ATH12K_HW_WCN7750_HW10 reusing QCC2072 HAL ops/regs and WCN7850
+    CE/ring/WMI configuration with firmware dir WCN7750/hw1.0.
+
+Verified on real Xiaomi Pad 8 (yupei) hardware via pure-RAM fastboot boot:
+WPSS boot, QMI FW_INIT_DONE, CE/SRNG, HTC/WMI, phy0/wlan0 registration,
+and tri-band over-the-air AP scan (2.4G/5G/6G) all pass with zero WPSS
+crashes and zero SMMU faults.
+---
+ drivers/net/wireless/ath/ath12k/ahb.c       | 570 +++++++++++++++++++-
+ drivers/net/wireless/ath/ath12k/ahb.h       |  16 +
+ drivers/net/wireless/ath/ath12k/core.h      |   1 +
+ drivers/net/wireless/ath/ath12k/qmi.c       | 209 ++++++-
+ drivers/net/wireless/ath/ath12k/qmi.h       |  15 +
+ drivers/net/wireless/ath/ath12k/wifi7/ahb.c |  11 +
+ drivers/net/wireless/ath/ath12k/wifi7/hal.c |   7 +
+ drivers/net/wireless/ath/ath12k/wifi7/hw.c  |  98 ++++
+ 8 files changed, 898 insertions(+), 29 deletions(-)
+
+diff --git a/drivers/net/wireless/ath/ath12k/ahb.c b/drivers/net/wireless/ath/ath12k/ahb.c
+index 2c55aae06..a02afda72 100644
+--- a/drivers/net/wireless/ath/ath12k/ahb.c
++++ b/drivers/net/wireless/ath/ath12k/ahb.c
+@@ -12,6 +12,7 @@
+ #include <linux/remoteproc.h>
+ #include <linux/soc/qcom/mdt_loader.h>
+ #include <linux/soc/qcom/smem_state.h>
++#include <linux/delay.h>
+ #include <linux/of_reserved_mem.h>
+ #include "ahb.h"
+ #include "debug.h"
+@@ -790,6 +791,515 @@ const struct ath12k_hif_ops ath12k_ahb_hif_ops = {
+ };
+ EXPORT_SYMBOL(ath12k_ahb_hif_ops);
+ 
++/* ==================== WCN7750 Hybrid-AHB Transport ==================== */
++
++static const char * const ath12k_wcn7750_vreg_names[6] = {
++	"vdd-1.2-io",
++	"vdd-1.8-io",
++	"vdd-1.3-rfa",
++	"vdd-1.8-xo",
++	"vdd-cx-mx",
++	"vdd-ipa-2p2",
++};
++
++struct ath12k_hybrid_msi_user {
++	const char *name;
++	u32 num_vectors;
++	u32 base_vector;
++};
++
++static const struct ath12k_hybrid_msi_user ath12k_wcn7750_msi_users[] = {
++	{ .name = "CE", .num_vectors = 10, .base_vector = 0 },
++	{ .name = "DP", .num_vectors = 18, .base_vector = 10 },
++};
++
++static inline void __iomem *
++ath12k_ahb_hybrid_window_addr(struct ath12k_base *ab, u32 offset)
++{
++	u32 window = (offset >> 19) & 0x3f;
++	u32 base;
++
++	if (offset < 0x80000)
++		return ab->mem + offset;
++
++	switch (window) {
++	case 0x14: /* UMAC / DP (0x00A00000) */
++		base = 0x80000;
++		break;
++	case 0x37: /* CE (0x01B80000) */
++		base = 0x100000;
++		break;
++	case 0x02: /* CMEM (0x00100000) */
++		base = 0x180000;
++		break;
++	default:
++		ath12k_warn(ab, "wcn7750 unmapped register window 0x%x (off=0x%x)\n",
++			    window, offset);
++		return ab->mem + (offset & 0x7ffff);
++	}
++
++	return ab->mem + base + (offset & 0x7ffff);
++}
++
++static u32 ath12k_ahb_hybrid_read32(struct ath12k_base *ab, u32 offset)
++{
++	if (WARN_ON_ONCE(!ab->mem))
++		return 0;
++
++	return ioread32(ath12k_ahb_hybrid_window_addr(ab, offset));
++}
++
++static void ath12k_ahb_hybrid_write32(struct ath12k_base *ab, u32 offset,
++				      u32 value)
++{
++	if (WARN_ON_ONCE(!ab->mem))
++		return;
++
++	iowrite32(value, ath12k_ahb_hybrid_window_addr(ab, offset));
++}
++
++static void ath12k_ahb_hybrid_get_msi_address(struct ath12k_base *ab,
++					      u32 *msi_addr_lo,
++					      u32 *msi_addr_hi)
++{
++	struct ath12k_ahb *ab_ahb = ath12k_ab_to_ahb(ab);
++
++	*msi_addr_lo = lower_32_bits(ab_ahb->msi_dma_addr);
++	*msi_addr_hi = upper_32_bits(ab_ahb->msi_dma_addr);
++}
++
++static int ath12k_ahb_hybrid_get_user_msi_vector(struct ath12k_base *ab,
++						 char *user_name,
++						 int *num_vectors,
++						 u32 *user_base_data,
++						 u32 *base_vector)
++{
++	int i;
++
++	for (i = 0; i < ARRAY_SIZE(ath12k_wcn7750_msi_users); i++) {
++		if (strcmp(user_name, ath12k_wcn7750_msi_users[i].name) == 0) {
++			struct ath12k_ahb *ab_ahb = ath12k_ab_to_ahb(ab);
++			*num_vectors = ath12k_wcn7750_msi_users[i].num_vectors;
++			*base_vector = ath12k_wcn7750_msi_users[i].base_vector;
++			*user_base_data = ab_ahb->msi_ep_base_data +
++					  ath12k_wcn7750_msi_users[i].base_vector;
++			return 0;
++		}
++	}
++
++	ath12k_err(ab, "Failed to find hybrid MSI assignment for %s\n", user_name);
++	return -EINVAL;
++}
++
++static void ath12k_ahb_hybrid_get_ce_msi_idx(struct ath12k_base *ab,
++					     u32 ce_id, u32 *msi_idx)
++{
++	u32 i, msi_data_idx;
++
++	for (i = 0, msi_data_idx = 0; i < ab->hw_params->ce_count; i++) {
++		if (ath12k_ce_get_attr_flags(ab, i) & CE_ATTR_DIS_INTR)
++			continue;
++		if (ce_id == i)
++			break;
++		msi_data_idx++;
++	}
++	*msi_idx = msi_data_idx;
++}
++
++static int ath12k_ahb_hybrid_power_up(struct ath12k_base *ab)
++{
++	struct ath12k_ahb *ab_ahb = ath12k_ab_to_ahb(ab);
++	int ret;
++
++	if (!ab_ahb->hw_powered) {
++		if (ab_ahb->rf_clk) {
++			ret = clk_prepare_enable(ab_ahb->rf_clk);
++			if (ret) {
++				ath12k_err(ab, "failed to enable rf_clk1: %d\n", ret);
++				return ret;
++			}
++		}
++
++		ret = regulator_bulk_enable(ARRAY_SIZE(ath12k_wcn7750_vreg_names),
++					    ab_ahb->vregs);
++		if (ret) {
++			ath12k_err(ab, "failed to enable wcn7750 vregs: %d\n", ret);
++			if (ab_ahb->rf_clk)
++				clk_disable_unprepare(ab_ahb->rf_clk);
++			return ret;
++		}
++
++		msleep(20);
++		if (ab_ahb->wlan_en) {
++			gpiod_set_value_cansleep(ab_ahb->wlan_en, 1);
++			msleep(50);
++		}
++		ab_ahb->hw_powered = true;
++	}
++
++	if (ab_ahb->wpss_rproc && !ab_ahb->wpss_booted) {
++		ret = rproc_boot(ab_ahb->wpss_rproc);
++		if (ret) {
++			ath12k_err(ab, "failed to boot wpss rproc: %d\n", ret);
++			return ret;
++		}
++		ab_ahb->wpss_booted = true;
++	}
++
++	return 0;
++}
++
++static void ath12k_ahb_hybrid_power_down(struct ath12k_base *ab,
++					 bool is_suspend)
++{
++	struct ath12k_ahb *ab_ahb = ath12k_ab_to_ahb(ab);
++
++	if (ab_ahb->wpss_rproc && ab_ahb->wpss_booted) {
++		rproc_shutdown(ab_ahb->wpss_rproc);
++		ab_ahb->wpss_booted = false;
++	}
++
++	if (ab_ahb->hw_powered) {
++		if (ab_ahb->wlan_en)
++			gpiod_set_value_cansleep(ab_ahb->wlan_en, 0);
++		regulator_bulk_disable(ARRAY_SIZE(ath12k_wcn7750_vreg_names),
++				       ab_ahb->vregs);
++		if (ab_ahb->rf_clk)
++			clk_disable_unprepare(ab_ahb->rf_clk);
++		ab_ahb->hw_powered = false;
++	}
++}
++
++static int ath12k_ahb_hybrid_resource_init(struct ath12k_base *ab)
++{
++	struct ath12k_ahb *ab_ahb = ath12k_ab_to_ahb(ab);
++	struct platform_device *pdev = ab->pdev;
++	struct device *dev = &pdev->dev;
++	struct resource *res;
++	phandle rproc_phandle;
++	int i, ret, irq;
++
++	res = platform_get_resource(pdev, IORESOURCE_MEM, 0);
++	if (!res) {
++		dev_err(dev, "missing MSI doorbell mem resource\n");
++		return -ENODEV;
++	}
++
++	ab_ahb->msi_phys_addr = res->start;
++	ab_ahb->msi_dma_addr = dma_map_resource(dev, res->start,
++						PAGE_SIZE,
++						DMA_FROM_DEVICE, 0);
++	if (dma_mapping_error(dev, ab_ahb->msi_dma_addr)) {
++		dev_err(dev, "dma_map_resource(0x%pa) failed\n", &res->start);
++		return -ENOMEM;
++	}
++	{
++		u32 int_prop = 0;
++		ret = of_property_read_u32_index(dev->of_node, "interrupts", 1, &int_prop);
++		if (ret) {
++			dev_err(dev, "failed to read base SPI from interrupts: %d\n", ret);
++			goto err_unmap_msi;
++		}
++		ab_ahb->msi_ep_base_data = int_prop + 32;
++	}
++	ath12k_info(ab, "wcn7750 hybrid msi_pa=%pa msi_dma=%pad ep_base_data=%u\n",
++		    &ab_ahb->msi_phys_addr, &ab_ahb->msi_dma_addr, ab_ahb->msi_ep_base_data);
++
++	ab_ahb->rf_clk = devm_clk_get_optional(dev, "rf_clk1");
++	if (IS_ERR(ab_ahb->rf_clk)) {
++		ret = dev_err_probe(dev, PTR_ERR(ab_ahb->rf_clk),
++				    "failed to get rf_clk1\n");
++		goto err_unmap_msi;
++	}
++
++	for (i = 0; i < ARRAY_SIZE(ath12k_wcn7750_vreg_names); i++)
++		ab_ahb->vregs[i].supply = ath12k_wcn7750_vreg_names[i];
++
++	ret = devm_regulator_bulk_get(dev, ARRAY_SIZE(ath12k_wcn7750_vreg_names),
++				      ab_ahb->vregs);
++	if (ret) {
++		dev_err_probe(dev, ret, "failed to get wcn7750 regulators\n");
++		goto err_unmap_msi;
++	}
++
++	ab_ahb->wlan_en = devm_gpiod_get_optional(dev, "wlan-en", GPIOD_OUT_LOW);
++	if (IS_ERR(ab_ahb->wlan_en)) {
++		ret = dev_err_probe(dev, PTR_ERR(ab_ahb->wlan_en),
++				    "failed to get wlan-en gpio\n");
++		goto err_unmap_msi;
++	}
++
++	ret = of_property_read_u32(dev->of_node, "qcom,rproc", &rproc_phandle);
++	if (ret) {
++		dev_err(dev, "missing qcom,rproc phandle: %d\n", ret);
++		goto err_unmap_msi;
++	}
++
++	ab_ahb->wpss_rproc = rproc_get_by_phandle(rproc_phandle);
++	if (!ab_ahb->wpss_rproc) {
++		ret = -EPROBE_DEFER;
++		goto err_unmap_msi;
++	}
++
++	for (i = 0; i < ARRAY_SIZE(ab_ahb->msi_irqs); i++) {
++		irq = platform_get_irq_optional(pdev, i);
++		if (irq < 0)
++			break;
++		ab_ahb->msi_irqs[i] = irq;
++	}
++	ab_ahb->num_msi_irqs = i;
++	if (ab_ahb->num_msi_irqs < 28) {
++		dev_err(dev, "expected >=28 SPI IRQs, got %u\n",
++			ab_ahb->num_msi_irqs);
++		ret = -EINVAL;
++		goto err_put_rproc;
++	}
++
++	/* Dynamic 2 MiB register BAR will be mapped via QMI DEVICE_INFO (0x004C) */
++	ab->mem = NULL;
++	ab->mem_len = 0;
++
++	return 0;
++
++err_put_rproc:
++	rproc_put(ab_ahb->wpss_rproc);
++	ab_ahb->wpss_rproc = NULL;
++err_unmap_msi:
++	dma_unmap_resource(dev, ab_ahb->msi_dma_addr, PAGE_SIZE, DMA_FROM_DEVICE, 0);
++	ab_ahb->msi_dma_addr = 0;
++	return ret;
++}
++
++static void ath12k_ahb_hybrid_resource_deinit(struct ath12k_base *ab)
++{
++	struct ath12k_ahb *ab_ahb = ath12k_ab_to_ahb(ab);
++
++	ath12k_ahb_hybrid_power_down(ab, false);
++	if (ab_ahb->wpss_rproc) {
++		rproc_put(ab_ahb->wpss_rproc);
++		ab_ahb->wpss_rproc = NULL;
++	}
++	if (ab_ahb->msi_dma_addr) {
++		dma_unmap_resource(ab->dev, ab_ahb->msi_dma_addr, PAGE_SIZE,
++				   DMA_FROM_DEVICE, 0);
++		ab_ahb->msi_dma_addr = 0;
++	}
++	if (ab->mem) {
++		devm_iounmap(ab->dev, ab->mem);
++		ab->mem = NULL;
++	}
++}
++
++static void ath12k_ahb_hybrid_ce_workqueue(struct work_struct *work);
++static irqreturn_t ath12k_ahb_hybrid_ce_interrupt_handler(int irq, void *arg);
++
++static int ath12k_ahb_hybrid_config_irq(struct ath12k_base *ab)
++{
++	struct ath12k_ahb *ab_ahb = ath12k_ab_to_ahb(ab);
++	struct ath12k_ext_irq_grp *irq_grp;
++	u32 msi_data_start, base_vector;
++	int msi_data_count, num_vectors;
++	u32 msi_data_idx, base_idx;
++	int i, j, irq, irq_idx, ret;
++
++	/* 1. Configure CE IRQs using hybrid SPI vectors 0..9 */
++	ret = ath12k_ahb_hybrid_get_user_msi_vector(ab, "CE", &msi_data_count,
++						    &msi_data_start,
++						    &base_vector);
++	if (ret)
++		return ret;
++
++	for (i = 0, msi_data_idx = 0; i < ab->hw_params->ce_count; i++) {
++		struct ath12k_ce_pipe *ce_pipe = &ab->ce.ce_pipe[i];
++		u32 vector;
++
++		if (ath12k_ce_get_attr_flags(ab, i) & CE_ATTR_DIS_INTR)
++			continue;
++
++		vector = (msi_data_idx % msi_data_count) + base_vector;
++		irq = ab_ahb->msi_irqs[vector];
++		irq_idx = ATH12K_IRQ_CE0_OFFSET + i;
++
++		INIT_WORK(&ce_pipe->intr_wq, ath12k_ahb_hybrid_ce_workqueue);
++		irq_set_status_flags(irq, IRQ_NOAUTOEN);
++		ret = devm_request_irq(ab->dev, irq,
++				       ath12k_ahb_hybrid_ce_interrupt_handler,
++				       IRQF_TRIGGER_RISING,
++				       "ath12k_ce", ce_pipe);
++		if (ret) {
++			ath12k_err(ab, "failed to request hybrid CE%d irq %d: %d\n",
++				   i, irq, ret);
++			return ret;
++		}
++
++		ab->irq_num[irq_idx] = irq;
++		msi_data_idx++;
++	}
++
++	/* 2. Configure DP EXT IRQs using hybrid SPI vectors 10..27 */
++	ret = ath12k_ahb_hybrid_get_user_msi_vector(ab, "DP", &num_vectors,
++						    &msi_data_start,
++						    &base_vector);
++	if (ret)
++		return ret;
++
++	base_idx = ATH12K_IRQ_CE0_OFFSET + CE_COUNT_MAX;
++	for (i = 0; i < ATH12K_EXT_IRQ_GRP_NUM_MAX; i++) {
++		u32 num_irq = 0;
++
++		irq_grp = &ab->ext_irq_grp[i];
++		irq_grp->ab = ab;
++		irq_grp->grp_id = i;
++		irq_grp->napi_ndev = alloc_netdev_dummy(0);
++		if (!irq_grp->napi_ndev) {
++			ret = -ENOMEM;
++			goto free_napi;
++		}
++
++		netif_napi_add(irq_grp->napi_ndev, &irq_grp->napi,
++			       ath12k_ahb_ext_grp_napi_poll);
++
++		if (ab->hw_params->ring_mask->tx[i] ||
++		    ab->hw_params->ring_mask->rx[i] ||
++		    ab->hw_params->ring_mask->rx_err[i] ||
++		    ab->hw_params->ring_mask->rx_wbm_rel[i] ||
++		    ab->hw_params->ring_mask->reo_status[i] ||
++		    ab->hw_params->ring_mask->host2rxdma[i] ||
++		    ab->hw_params->ring_mask->rx_mon_dest[i] ||
++		    ab->hw_params->ring_mask->rx_mon_status[i])
++			num_irq = 1;
++
++		irq_grp->num_irq = num_irq;
++		irq_grp->irqs[0] = base_idx + i;
++
++		for (j = 0; j < irq_grp->num_irq; j++) {
++			u32 vector = (i % num_vectors) + base_vector;
++
++			irq_idx = irq_grp->irqs[j];
++			irq = ab_ahb->msi_irqs[vector];
++			ab->irq_num[irq_idx] = irq;
++
++			irq_set_status_flags(irq, IRQ_NOAUTOEN | IRQ_DISABLE_UNLAZY);
++			ret = devm_request_irq(ab->dev, irq,
++					       ath12k_ahb_ext_interrupt_handler,
++					       IRQF_TRIGGER_RISING,
++					       "ath12k_dp", irq_grp);
++			if (ret) {
++				ath12k_err(ab, "failed to request hybrid DP%d irq %d: %d\n",
++					   i, irq, ret);
++				ath12k_ahb_free_napi_for_group(irq_grp);
++				goto free_napi;
++			}
++		}
++	}
++
++	return 0;
++
++free_napi:
++	ath12k_ahb_free_napi(ab, i);
++	return ret;
++}
++
++static void ath12k_ahb_hybrid_ce_irq_enable(struct ath12k_base *ab, u16 ce_id)
++{
++	u32 irq_idx = ATH12K_IRQ_CE0_OFFSET + ce_id;
++
++	if (ab->irq_num[irq_idx])
++		enable_irq(ab->irq_num[irq_idx]);
++}
++
++static void ath12k_ahb_hybrid_ce_irq_disable(struct ath12k_base *ab, u16 ce_id)
++{
++	u32 irq_idx = ATH12K_IRQ_CE0_OFFSET + ce_id;
++
++	if (ab->irq_num[irq_idx])
++		disable_irq_nosync(ab->irq_num[irq_idx]);
++}
++
++static void ath12k_ahb_hybrid_ce_irqs_enable(struct ath12k_base *ab)
++{
++	int i;
++
++	if (test_and_set_bit(ATH12K_FLAG_CE_IRQ_ENABLED, &ab->dev_flags))
++		return;
++
++	for (i = 0; i < ab->hw_params->ce_count; i++) {
++		if (ath12k_ce_get_attr_flags(ab, i) & CE_ATTR_DIS_INTR)
++			continue;
++		ath12k_ahb_hybrid_ce_irq_enable(ab, i);
++	}
++}
++
++static void ath12k_ahb_hybrid_ce_irqs_disable(struct ath12k_base *ab)
++{
++	int i;
++
++	if (!test_and_clear_bit(ATH12K_FLAG_CE_IRQ_ENABLED, &ab->dev_flags))
++		return;
++
++	for (i = 0; i < ab->hw_params->ce_count; i++) {
++		if (ath12k_ce_get_attr_flags(ab, i) & CE_ATTR_DIS_INTR)
++			continue;
++		ath12k_ahb_hybrid_ce_irq_disable(ab, i);
++	}
++}
++
++static void ath12k_ahb_hybrid_ce_workqueue(struct work_struct *work)
++{
++	struct ath12k_ce_pipe *ce_pipe = from_work(ce_pipe, work, intr_wq);
++
++	ath12k_ce_per_engine_service(ce_pipe->ab, ce_pipe->pipe_num);
++	ath12k_ahb_hybrid_ce_irq_enable(ce_pipe->ab, ce_pipe->pipe_num);
++}
++
++static irqreturn_t ath12k_ahb_hybrid_ce_interrupt_handler(int irq, void *arg)
++{
++	struct ath12k_ce_pipe *ce_pipe = arg;
++
++	ce_pipe->timestamp = jiffies;
++	ath12k_ahb_hybrid_ce_irq_disable(ce_pipe->ab, ce_pipe->pipe_num);
++	queue_work(system_bh_wq, &ce_pipe->intr_wq);
++
++	return IRQ_HANDLED;
++}
++
++static int ath12k_ahb_hybrid_start(struct ath12k_base *ab)
++{
++	ath12k_ahb_hybrid_ce_irqs_enable(ab);
++	ath12k_ce_rx_post_buf(ab);
++
++	return 0;
++}
++
++static void ath12k_ahb_hybrid_stop(struct ath12k_base *ab)
++{
++	if (!test_bit(ATH12K_FLAG_CRASH_FLUSH, &ab->dev_flags))
++		ath12k_ahb_hybrid_ce_irqs_disable(ab);
++	ath12k_ahb_sync_ce_irqs(ab);
++	ath12k_ahb_cancel_workqueue(ab);
++	timer_delete_sync(&ab->rx_replenish_retry);
++	ath12k_ce_cleanup_pipes(ab);
++}
++
++const struct ath12k_hif_ops ath12k_ahb_hybrid_hif_ops = {
++	.start = ath12k_ahb_hybrid_start,
++	.stop = ath12k_ahb_hybrid_stop,
++	.read32 = ath12k_ahb_hybrid_read32,
++	.write32 = ath12k_ahb_hybrid_write32,
++	.irq_enable = ath12k_ahb_ext_irq_enable,
++	.irq_disable = ath12k_ahb_ext_irq_disable,
++	.ce_irq_enable = ath12k_ahb_hybrid_ce_irqs_enable,
++	.ce_irq_disable = ath12k_ahb_hybrid_ce_irqs_disable,
++	.get_msi_address = ath12k_ahb_hybrid_get_msi_address,
++	.get_user_msi_vector = ath12k_ahb_hybrid_get_user_msi_vector,
++	.get_ce_msi_idx = ath12k_ahb_hybrid_get_ce_msi_idx,
++	.map_service_to_pipe = ath12k_ahb_map_service_to_pipe,
++	.power_up = ath12k_ahb_hybrid_power_up,
++	.power_down = ath12k_ahb_hybrid_power_down,
++};
++EXPORT_SYMBOL(ath12k_ahb_hybrid_hif_ops);
++
++
+ static irqreturn_t ath12k_userpd_irq_handler(int irq, void *data)
+ {
+ 	struct ath12k_base *ab = data;
+@@ -1346,7 +1856,10 @@ static int ath12k_ahb_probe(struct platform_device *pdev)
+ 	if (ret)
+ 		goto err_core_free;
+ 
+-	ret = ath12k_ahb_resource_init(ab);
++	if (ab_ahb->is_hybrid)
++		ret = ath12k_ahb_hybrid_resource_init(ab);
++	else
++		ret = ath12k_ahb_resource_init(ab);
+ 	if (ret)
+ 		goto err_core_free;
+ 
+@@ -1362,18 +1875,26 @@ static int ath12k_ahb_probe(struct platform_device *pdev)
+ 
+ 	ath12k_ahb_init_qmi_ce_config(ab);
+ 
+-	ret = ath12k_ahb_configure_rproc(ab);
+-	if (ret)
+-		goto err_ce_free;
++	if (ab_ahb->is_hybrid) {
++		ret = ath12k_ahb_hybrid_config_irq(ab);
++		if (ret) {
++			ath12k_err(ab, "failed to configure hybrid irq: %d\n", ret);
++			goto err_ce_free;
++		}
++	} else {
++		ret = ath12k_ahb_configure_rproc(ab);
++		if (ret)
++			goto err_ce_free;
+ 
+-	ret = ath12k_ahb_config_rproc_irq(ab);
+-	if (ret)
+-		goto err_rproc_deconfigure;
++		ret = ath12k_ahb_config_rproc_irq(ab);
++		if (ret)
++			goto err_rproc_deconfigure;
+ 
+-	ret = ath12k_ahb_config_irq(ab);
+-	if (ret) {
+-		ath12k_err(ab, "failed to configure irq: %d\n", ret);
+-		goto err_rproc_deconfigure;
++		ret = ath12k_ahb_config_irq(ab);
++		if (ret) {
++			ath12k_err(ab, "failed to configure irq: %d\n", ret);
++			goto err_rproc_deconfigure;
++		}
+ 	}
+ 
+ 	/* Invoke arch_init here so that arch-specific init operations
+@@ -1400,9 +1921,11 @@ static int ath12k_ahb_probe(struct platform_device *pdev)
+ 	ath12k_ahb_free_ext_napi(ab);
+ 
+ err_rproc_deconfigure:
+-	mutex_lock(&ath12k_rproc_info_lock);
+-	ath12k_ahb_deconfigure_rproc(ab);
+-	mutex_unlock(&ath12k_rproc_info_lock);
++	if (!ab_ahb->is_hybrid) {
++		mutex_lock(&ath12k_rproc_info_lock);
++		ath12k_ahb_deconfigure_rproc(ab);
++		mutex_unlock(&ath12k_rproc_info_lock);
++	}
+ 
+ err_ce_free:
+ 	ath12k_ce_free_pipes(ab);
+@@ -1411,7 +1934,10 @@ static int ath12k_ahb_probe(struct platform_device *pdev)
+ 	ath12k_hal_srng_deinit(ab);
+ 
+ err_resource_deinit:
+-	ath12k_ahb_resource_deinit(ab);
++	if (ab_ahb->is_hybrid)
++		ath12k_ahb_hybrid_resource_deinit(ab);
++	else
++		ath12k_ahb_resource_deinit(ab);
+ 
+ err_core_free:
+ 	ath12k_core_free(ab);
+@@ -1444,10 +1970,14 @@ static void ath12k_ahb_free_resources(struct ath12k_base *ab)
+ 	ath12k_ahb_free_ext_napi(ab);
+ 	ath12k_hal_srng_deinit(ab);
+ 	ath12k_ce_free_pipes(ab);
+-	ath12k_ahb_resource_deinit(ab);
+-	mutex_lock(&ath12k_rproc_info_lock);
+-	ath12k_ahb_deconfigure_rproc(ab);
+-	mutex_unlock(&ath12k_rproc_info_lock);
++	if (ab_ahb->is_hybrid) {
++		ath12k_ahb_hybrid_resource_deinit(ab);
++	} else {
++		ath12k_ahb_resource_deinit(ab);
++		mutex_lock(&ath12k_rproc_info_lock);
++		ath12k_ahb_deconfigure_rproc(ab);
++		mutex_unlock(&ath12k_rproc_info_lock);
++	}
+ 	ab_ahb->device_family_ops->arch_deinit(ab);
+ 	ath12k_core_free(ab);
+ 	platform_set_drvdata(pdev, NULL);
+@@ -1458,7 +1988,7 @@ static void ath12k_ahb_remove(struct platform_device *pdev)
+ 	struct ath12k_base *ab = platform_get_drvdata(pdev);
+ 
+ 	if (test_bit(ATH12K_FLAG_QMI_FAIL, &ab->dev_flags)) {
+-		ath12k_ahb_power_down(ab, false);
++		ath12k_hif_power_down(ab, false);
+ 		goto qmi_fail;
+ 	}
+ 
+diff --git a/drivers/net/wireless/ath/ath12k/ahb.h b/drivers/net/wireless/ath/ath12k/ahb.h
+index 46a4420d4..4014fe16f 100644
+--- a/drivers/net/wireless/ath/ath12k/ahb.h
++++ b/drivers/net/wireless/ath/ath12k/ahb.h
+@@ -7,6 +7,8 @@
+ #define ATH12K_AHB_H
+ 
+ #include <linux/clk.h>
++#include <linux/gpio/consumer.h>
++#include <linux/regulator/consumer.h>
+ #include <linux/remoteproc/qcom_rproc.h>
+ #include <linux/platform_device.h>
+ #include "core.h"
+@@ -50,6 +52,7 @@ struct ath12k_ahb_desc {
+ 	bool auth_enabled;
+ 	const struct ath12k_hif_ops *ops;
+ 	bool supports_multipd;
++	bool is_hybrid;
+ };
+ 
+ enum ath12k_ahb_smp2p_msg_id {
+@@ -66,6 +69,7 @@ enum ath12k_ahb_userpd_irq {
+ 
+ struct ath12k_base;
+ extern const struct ath12k_hif_ops ath12k_ahb_hif_ops;
++extern const struct ath12k_hif_ops ath12k_ahb_hybrid_hif_ops;
+ 
+ struct ath12k_ahb_device_family_ops {
+ 	int (*probe)(struct platform_device *pdev);
+@@ -104,6 +108,18 @@ struct ath12k_ahb {
+ 	bool scm_auth_enabled;
+ 	struct ath12k_ahb_rproc_info *rproc_info;
+ 	bool supports_multipd;
++	bool is_hybrid;
++	struct clk *rf_clk;
++	struct regulator_bulk_data vregs[6];
++	struct gpio_desc *wlan_en;
++	struct rproc *wpss_rproc;
++	bool wpss_booted;
++	bool hw_powered;
++	dma_addr_t msi_dma_addr;
++	phys_addr_t msi_phys_addr;
++	u32 msi_irqs[32];
++	u32 num_msi_irqs;
++	u32 msi_ep_base_data;
+ };
+ 
+ struct ath12k_ahb_driver {
+diff --git a/drivers/net/wireless/ath/ath12k/core.h b/drivers/net/wireless/ath/ath12k/core.h
+index 5298d62d2..e5a02e268 100644
+--- a/drivers/net/wireless/ath/ath12k/core.h
++++ b/drivers/net/wireless/ath/ath12k/core.h
+@@ -159,6 +159,7 @@ enum ath12k_hw_rev {
+ 	ATH12K_HW_WCN7860_HW20,
+ 	ATH12K_HW_QCC2072_HW10,
+ 	ATH12K_HW_IPQ5424_HW10,
++	ATH12K_HW_WCN7750_HW10,
+ };
+ 
+ #define ATH12K_IRQ_NUM_MAX 57
+diff --git a/drivers/net/wireless/ath/ath12k/qmi.c b/drivers/net/wireless/ath/ath12k/qmi.c
+index e95362bd7..6f4be1bcf 100644
+--- a/drivers/net/wireless/ath/ath12k/qmi.c
++++ b/drivers/net/wireless/ath/ath12k/qmi.c
+@@ -21,6 +21,32 @@
+ #define HOST_CSTATE_BIT			0x04
+ #define PLATFORM_CAP_PCIE_GLOBAL_RESET	0x08
+ 
++static const struct qmi_elem_info qmi_wlanfw_host_ddr_range_ei[] = {
++	{
++		.data_type	= QMI_UNSIGNED_8_BYTE,
++		.elem_len	= 1,
++		.elem_size	= sizeof(u64),
++		.array_type	= NO_ARRAY,
++		.tlv_type	= 0,
++		.offset		= offsetof(struct qmi_wlanfw_host_ddr_range,
++					   start),
++	},
++	{
++		.data_type	= QMI_UNSIGNED_8_BYTE,
++		.elem_len	= 1,
++		.elem_size	= sizeof(u64),
++		.array_type	= NO_ARRAY,
++		.tlv_type	= 0,
++		.offset		= offsetof(struct qmi_wlanfw_host_ddr_range,
++					   size),
++	},
++	{
++		.data_type	= QMI_EOTI,
++		.array_type	= NO_ARRAY,
++		.tlv_type	= QMI_COMMON_TLV_TYPE,
++	},
++};
++
+ static const struct qmi_elem_info wlfw_host_mlo_chip_info_s_v01_ei[] = {
+ 	{
+ 		.data_type	= QMI_UNSIGNED_1_BYTE,
+@@ -362,6 +388,7 @@ static const struct qmi_elem_info qmi_wlanfw_host_cap_req_msg_v01_ei[] = {
+ 		.tlv_type	= 0x1F,
+ 		.offset		= offsetof(struct qmi_wlanfw_host_cap_req_msg_v01,
+ 					   ddr_range),
++		.ei_array	= qmi_wlanfw_host_ddr_range_ei,
+ 	},
+ 	{
+ 		.data_type	= QMI_OPT_FLAG,
+@@ -2362,7 +2389,16 @@ int ath12k_qmi_host_cap_send(struct ath12k_base *ab)
+ 	req.bdf_support_valid = 1;
+ 	req.bdf_support = 1;
+ 
+-	if (ab->hw_params->fw.m3_loader == ath12k_m3_fw_loader_driver) {
++	if (ab->hw_rev == ATH12K_HW_WCN7750_HW10) {
++		req.mem_cfg_mode_valid = 0;
++		req.ddr_range_valid = 1;
++		req.ddr_range[0].start = 0xf0000000ULL;
++		req.ddr_range[0].size = 0x10000000ULL;
++		req.ddr_range[1].start = 0xa6400000ULL;
++		req.ddr_range[1].size = 0x00c00000ULL;
++		req.host_build_type_valid = 1;
++		req.host_build_type = 2;
++	} else if (ab->hw_params->fw.m3_loader == ath12k_m3_fw_loader_driver) {
+ 		req.m3_support_valid = 1;
+ 		req.m3_support = 1;
+ 		req.m3_cache_support_valid = 1;
+@@ -2395,9 +2431,26 @@ int ath12k_qmi_host_cap_send(struct ath12k_base *ab)
+ 		req.nm_modem |= PLATFORM_CAP_PCIE_GLOBAL_RESET;
+ 	}
+ 
+-	ret = ath12k_host_cap_parse_mlo(ab, &req);
+-	if (ret < 0)
+-		goto out;
++	if (ab->hw_rev == ATH12K_HW_WCN7750_HW10) {
++		req.mlo_capable_valid = 1;
++		req.mlo_capable = 1;
++		req.mlo_chip_id_valid = 1;
++		req.mlo_chip_id = 0;
++		req.mlo_group_id_valid = 1;
++		req.mlo_group_id = 0;
++		req.max_mlo_peer_valid = 1;
++		req.max_mlo_peer = 32;
++		req.mlo_num_chips_valid = 1;
++		req.mlo_num_chips = 1;
++		req.mlo_chip_info_valid = 1;
++		req.mlo_chip_info[0].chip_id = 0;
++		req.mlo_chip_info[0].num_local_links = 1;
++		req.mlo_chip_info[0].valid_mlo_link_id[0] = 1;
++	} else {
++		ret = ath12k_host_cap_parse_mlo(ab, &req);
++		if (ret < 0)
++			goto out;
++	}
+ 
+ 	if (ab->qmi.dynamic_ddr_support) {
+ 		req.dynamic_mem_support_valid = 1;
+@@ -3992,7 +4045,10 @@ int ath12k_qmi_event_server_arrive(struct ath12k_qmi *qmi)
+ 	struct ath12k_hw_group *ag = ab->ag;
+ 	int ret;
+ 
+-	ath12k_qmi_phy_cap_send(ab);
++	if (ab->hw_rev == ATH12K_HW_WCN7750_HW10)
++		ab->qmi.num_radios = ab->hw_params->def_num_link;
++	else
++		ath12k_qmi_phy_cap_send(ab);
+ 
+ 	ret = ath12k_qmi_fw_ind_register_send(ab);
+ 	if (ret < 0) {
+@@ -4038,6 +4094,120 @@ int ath12k_qmi_event_mem_request(struct ath12k_qmi *qmi)
+ }
+ 
+ /* clang stack usage explodes if this is inlined */
++
++static const struct qmi_elem_info qmi_wlanfw_device_info_req_msg_v01_ei[] = {
++	{
++		.data_type = QMI_EOTI,
++		.array_type = NO_ARRAY,
++		.tlv_type = QMI_COMMON_TLV_TYPE,
++	},
++};
++
++static const struct qmi_elem_info qmi_wlanfw_device_info_resp_msg_v01_ei[] = {
++	{
++		.data_type = QMI_STRUCT,
++		.elem_len = 1,
++		.elem_size = sizeof(struct qmi_response_type_v01),
++		.array_type = NO_ARRAY,
++		.tlv_type = 0x02,
++		.offset = offsetof(struct qmi_wlanfw_device_info_resp_msg_v01, resp),
++		.ei_array = qmi_response_type_v01_ei,
++	},
++	{
++		.data_type = QMI_OPT_FLAG,
++		.elem_len = 1,
++		.elem_size = sizeof(u8),
++		.array_type = NO_ARRAY,
++		.tlv_type = 0x10,
++		.offset = offsetof(struct qmi_wlanfw_device_info_resp_msg_v01, bar_addr_valid),
++	},
++	{
++		.data_type = QMI_UNSIGNED_8_BYTE,
++		.elem_len = 1,
++		.elem_size = sizeof(u64),
++		.array_type = NO_ARRAY,
++		.tlv_type = 0x10,
++		.offset = offsetof(struct qmi_wlanfw_device_info_resp_msg_v01, bar_addr),
++	},
++	{
++		.data_type = QMI_OPT_FLAG,
++		.elem_len = 1,
++		.elem_size = sizeof(u8),
++		.array_type = NO_ARRAY,
++		.tlv_type = 0x11,
++		.offset = offsetof(struct qmi_wlanfw_device_info_resp_msg_v01, bar_size_valid),
++	},
++	{
++		.data_type = QMI_UNSIGNED_4_BYTE,
++		.elem_len = 1,
++		.elem_size = sizeof(u32),
++		.array_type = NO_ARRAY,
++		.tlv_type = 0x11,
++		.offset = offsetof(struct qmi_wlanfw_device_info_resp_msg_v01, bar_size),
++	},
++	{
++		.data_type = QMI_EOTI,
++		.array_type = NO_ARRAY,
++		.tlv_type = QMI_COMMON_TLV_TYPE,
++	},
++};
++
++static int ath12k_qmi_device_info_send(struct ath12k_base *ab)
++{
++	struct qmi_wlanfw_device_info_req_msg_v01 req = {};
++	struct qmi_wlanfw_device_info_resp_msg_v01 resp = {};
++	struct qmi_txn txn;
++	int ret;
++
++	ret = qmi_txn_init(&ab->qmi.handle, &txn,
++			   qmi_wlanfw_device_info_resp_msg_v01_ei, &resp);
++	if (ret < 0)
++		return ret;
++
++	ret = qmi_send_request(&ab->qmi.handle, NULL, &txn,
++			       QMI_WLANFW_DEVICE_INFO_REQ_V01,
++			       QMI_WLANFW_DEVICE_INFO_REQ_MSG_V01_MAX_LEN,
++			       qmi_wlanfw_device_info_req_msg_v01_ei, &req);
++	if (ret < 0) {
++		qmi_txn_cancel(&txn);
++		ath12k_warn(ab, "qmi failed to send device info req: %d\n", ret);
++		return ret;
++	}
++
++	ret = qmi_txn_wait(&txn, msecs_to_jiffies(ATH12K_QMI_WLANFW_TIMEOUT_MS));
++	if (ret < 0) {
++		ath12k_warn(ab, "qmi device info wait failed: %d\n", ret);
++		return ret;
++	}
++
++	if (resp.resp.result != QMI_RESULT_SUCCESS_V01) {
++		ath12k_warn(ab, "qmi device info failed, result: %u, err: %u\n",
++			    resp.resp.result, resp.resp.error);
++		return -EINVAL;
++	}
++
++	if (!resp.bar_addr_valid || !resp.bar_addr ||
++	    !resp.bar_size_valid || !resp.bar_size) {
++		ath12k_warn(ab, "qmi device info missing bar_addr/bar_size\n");
++		return -EINVAL;
++	}
++
++	ath12k_info(ab, "qmi device info: bar_addr=0x%llx bar_size=0x%x\n",
++		    resp.bar_addr, resp.bar_size);
++
++	if (!ab->mem) {
++		ab->mem = devm_ioremap(ab->dev, resp.bar_addr, resp.bar_size);
++		if (!ab->mem) {
++			ath12k_err(ab, "failed to ioremap bar 0x%llx size 0x%x\n",
++				   resp.bar_addr, resp.bar_size);
++			return -ENOMEM;
++		}
++		ab->mem_len = resp.bar_size;
++	}
++
++	return 0;
++}
++
+ static noinline_for_stack
+ int ath12k_qmi_event_load_bdf(struct ath12k_qmi *qmi)
+ {
+@@ -4045,10 +4215,16 @@ int ath12k_qmi_event_load_bdf(struct ath12k_qmi *qmi)
+ 	const struct ath12k_hw_params *hw_params = ab->hw_params;
+ 	int ret;
+ 
+-	ret = ath12k_qmi_request_target_cap(ab);
+-	if (ret < 0) {
+-		ath12k_warn(ab, "qmi failed to req target capabilities:%d\n", ret);
+-		return ret;
++	if (ab->hw_rev == ATH12K_HW_WCN7750_HW10) {
++		ret = ath12k_qmi_device_info_send(ab);
++		if (ret < 0)
++			return ret;
++	} else {
++		ret = ath12k_qmi_request_target_cap(ab);
++		if (ret < 0) {
++			ath12k_warn(ab, "qmi failed to req target capabilities:%d\n", ret);
++			return ret;
++		}
+ 	}
+ 
+ 	ret = ath12k_qmi_load_bdf_qmi(ab, ATH12K_QMI_BDF_TYPE_REGDB);
+@@ -4148,6 +4324,8 @@ static void ath12k_qmi_msg_mem_ready_cb(struct qmi_handle *qmi_hdl,
+ 	struct ath12k_base *ab = qmi->ab;
+ 
+ 	ath12k_dbg(ab, ATH12K_DBG_QMI, "qmi firmware memory ready indication\n");
++	if (ab->hw_rev == ATH12K_HW_WCN7750_HW10)
++		return;
+ 	ath12k_qmi_driver_event_post(qmi, ATH12K_QMI_EVENT_FW_MEM_READY, NULL);
+ }
+ 
+@@ -4265,6 +4443,19 @@ static int ath12k_qmi_event_host_cap(struct ath12k_qmi *qmi)
+ 		return ret;
+ 	}
+ 
++	if (ab->hw_rev == ATH12K_HW_WCN7750_HW10) {
++		ret = ath12k_qmi_request_target_cap(ab);
++		if (ret < 0) {
++			ath12k_warn(ab, "qmi failed to req target capabilities:%d\n", ret);
++			return ret;
++		}
++		ret = ath12k_qmi_event_load_bdf(qmi);
++		if (ret < 0) {
++			ath12k_warn(ab, "qmi wcn7750 load_bdf chain failed: %d\n", ret);
++			return ret;
++		}
++	}
++
+ 	return ret;
+ }
+ 
+diff --git a/drivers/net/wireless/ath/ath12k/qmi.h b/drivers/net/wireless/ath/ath12k/qmi.h
+index a0a3e4398..310efd698 100644
+--- a/drivers/net/wireless/ath/ath12k/qmi.h
++++ b/drivers/net/wireless/ath/ath12k/qmi.h
+@@ -20,6 +20,7 @@
+ 
+ #define ATH12K_QMI_WLFW_SERVICE_INS_ID_V01_QCN9274	0x07
+ #define ATH12K_QMI_WLFW_SERVICE_INS_ID_V01_IPQ5332	0x2
++#define ATH12K_QMI_WLFW_SERVICE_INS_ID_V01_WCN7750	0x3
+ #define ATH12K_QMI_WLANFW_MAX_TIMESTAMP_LEN_V01	32
+ #define ATH12K_QMI_RESP_LEN_MAX			8192
+ #define ATH12K_QMI_WLANFW_MAX_NUM_MEM_SEG_V01	52
+@@ -544,6 +545,20 @@ struct qmi_wlanfw_qdss_download_resp_msg_v01 {
+ 
+ #define QMI_WLANFW_M3_INFO_REQ_MSG_V01_MAX_MSG_LEN	18
+ #define QMI_WLANFW_M3_INFO_REQ_V01		0x003C
++#define QMI_WLANFW_DEVICE_INFO_REQ_V01			0x004C
++#define QMI_WLANFW_DEVICE_INFO_REQ_MSG_V01_MAX_LEN	0
++
++struct qmi_wlanfw_device_info_req_msg_v01 {
++	char placeholder;
++};
++
++struct qmi_wlanfw_device_info_resp_msg_v01 {
++	struct qmi_response_type_v01 resp;
++	u8 bar_addr_valid;
++	u64 bar_addr;
++	u8 bar_size_valid;
++	u32 bar_size;
++};
+ 
+ struct qmi_wlanfw_m3_info_req_msg_v01 {
+ 	u64 addr;
+diff --git a/drivers/net/wireless/ath/ath12k/wifi7/ahb.c b/drivers/net/wireless/ath/ath12k/wifi7/ahb.c
+index 70372db6a..b24e6ab53 100644
+--- a/drivers/net/wireless/ath/ath12k/wifi7/ahb.c
++++ b/drivers/net/wireless/ath/ath12k/wifi7/ahb.c
+@@ -28,6 +28,13 @@ static const struct ath12k_ahb_desc ath12k_wifi7_ahb_desc[] = {
+ 		.ops = &ath12k_ahb_hif_ops,
+ 		.supports_multipd = false,
+ 	},
++	[ATH12K_HW_WCN7750_HW10] = {
++		.hw_rev = ATH12K_HW_WCN7750_HW10,
++		.auth_enabled = false,
++		.ops = &ath12k_ahb_hybrid_hif_ops,
++		.supports_multipd = false,
++		.is_hybrid = true,
++	},
+ };
+ 
+ static const struct of_device_id ath12k_wifi7_ahb_of_match[] = {
+@@ -37,6 +44,9 @@ static const struct of_device_id ath12k_wifi7_ahb_of_match[] = {
+ 	{ .compatible = "qcom,ipq5424-wifi",
+ 	  .data = (void *)&ath12k_wifi7_ahb_desc[ATH12K_HW_IPQ5424_HW10],
+ 	},
++	{ .compatible = "qcom,wcn7750-wifi",
++	  .data = (void *)&ath12k_wifi7_ahb_desc[ATH12K_HW_WCN7750_HW10],
++	},
+ 	{ }
+ };
+ 
+@@ -59,6 +69,7 @@ static int ath12k_wifi7_ahb_probe(struct platform_device *pdev)
+ 	ab->hw_rev = desc->hw_rev;
+ 	ab->hif.ops = desc->ops;
+ 	ab_ahb->scm_auth_enabled = desc->auth_enabled;
++	ab_ahb->is_hybrid = desc->is_hybrid;
+ 	ab_ahb->userpd_id = ATH12K_AHB_USERPD_ID_0;
+ 	if (!ab_ahb->userpd_id)
+ 		return -EOPNOTSUPP;
+diff --git a/drivers/net/wireless/ath/ath12k/wifi7/hal.c b/drivers/net/wireless/ath/ath12k/wifi7/hal.c
+index 744ac7b06..cabd65476 100644
+--- a/drivers/net/wireless/ath/ath12k/wifi7/hal.c
++++ b/drivers/net/wireless/ath/ath12k/wifi7/hal.c
+@@ -64,6 +64,13 @@ static const struct ath12k_hw_version_map ath12k_wifi7_hw_ver_map[] = {
+ 		.hal_params = &ath12k_hw_hal_params_ipq5332,
+ 		.hw_regs = &ipq5424_regs,
+ 	},
++	[ATH12K_HW_WCN7750_HW10] = {
++		.hal_ops = &hal_qcc2072_ops,
++		.hal_desc_sz = sizeof(struct hal_rx_desc_qcc2072),
++		.tcl_to_wbm_rbm_map = ath12k_hal_tcl_to_wbm_rbm_map_wcn7850,
++		.hal_params = &ath12k_hw_hal_params_wcn7850,
++		.hw_regs = &qcc2072_regs,
++	},
+ };
+ 
+ int ath12k_wifi7_hal_init(struct ath12k_base *ab)
+diff --git a/drivers/net/wireless/ath/ath12k/wifi7/hw.c b/drivers/net/wireless/ath/ath12k/wifi7/hw.c
+index 2ab135bbe..c6b157ea2 100644
+--- a/drivers/net/wireless/ath/ath12k/wifi7/hw.c
++++ b/drivers/net/wireless/ath/ath12k/wifi7/hw.c
+@@ -1008,6 +1008,104 @@ static const struct ath12k_hw_params ath12k_wifi7_hw_params[] = {
+ 		.host_alloc_ml_id = true,
+ 		.advertise_iface_mac_pool = false,
+ 	},
++	{
++		.name = "wcn7750 hw1.0",
++		.hw_rev = ATH12K_HW_WCN7750_HW10,
++
++		.fw = {
++			.dir = "WCN7750/hw1.0",
++			.board_size = 256 * 1024,
++			.cal_offset = 256 * 1024,
++			.m3_loader = ath12k_m3_fw_loader_driver,
++			.download_aux_ucode = true,
++		},
++
++		.max_radios = 1,
++		.single_pdev_only = true,
++		.qmi_service_ins_id = ATH12K_QMI_WLFW_SERVICE_INS_ID_V01_WCN7750,
++		.qmi_max_chunk_size = SZ_512K,
++		.internal_sleep_clock = false,
++
++		.hw_ops = &qcc2072_ops,
++		.ring_mask = &ath12k_wifi7_hw_ring_mask_wcn7850,
++
++		.host_ce_config = ath12k_wifi7_host_ce_config_wcn7850,
++		.ce_count = 9,
++		.target_ce_config = ath12k_wifi7_target_ce_config_wlan_wcn7850,
++		.target_ce_count = 9,
++		.svc_to_ce_map =
++			ath12k_wifi7_target_service_to_ce_map_wlan_wcn7850,
++		.svc_to_ce_map_len = 14,
++
++		.rxdma1_enable = false,
++		.num_rxdma_per_pdev = 2,
++		.num_rxdma_dst_ring = 1,
++		.rx_mac_buf_ring = true,
++		.vdev_start_delay = true,
++
++		.interface_modes = BIT(NL80211_IFTYPE_STATION) |
++				   BIT(NL80211_IFTYPE_AP) |
++				   BIT(NL80211_IFTYPE_P2P_DEVICE) |
++				   BIT(NL80211_IFTYPE_P2P_CLIENT) |
++				   BIT(NL80211_IFTYPE_P2P_GO),
++		.supports_monitor = true,
++		.supports_cong_ctrl_max_msdus = false,
++
++		.idle_ps = true,
++		.download_calib = false,
++		.supports_suspend = false,
++		.tcl_ring_retry = false,
++		.reoq_lut_support = false,
++		.supports_shadow_regs = true,
++
++		.num_tcl_banks = 7,
++		.max_tx_ring = 3,
++
++		.mhi_config = NULL,
++
++		.wmi_init = ath12k_wifi7_wmi_init_wcn7850,
++
++		.qmi_cnss_feature_bitmap = BIT(CNSS_AUX_UC_SUPPORT_V01),
++
++		.rfkill_pin = 0,
++		.rfkill_cfg = 0,
++		.rfkill_on_level = 0,
++
++		.rddm_size = 0,
++
++		.def_num_link = 2,
++		.max_mlo_peer = 32,
++
++		.otp_board_id_register = 0,
++
++		.supports_sta_ps = true,
++
++		.acpi_guid = NULL,
++
++		.supports_dynamic_smps_6ghz = false,
++
++		.iova_mask = 0,
++
++		.supports_aspm = false,
++
++		.ce_ie_addr = NULL,
++		.ce_remap = NULL,
++		.bdf_addr_offset = 0,
++
++		.current_cc_support = true,
++
++		.dp_primary_link_only = false,
++		.client = {
++			.max_client_single = 512,
++			.max_client_dbs = 128,
++			.max_client_dbs_sbs = 128,
++		},
++
++		.host_alloc_ml_id = false,
++		.advertise_iface_mac_pool = true,
++
++		.disable_async_sbs = true,
++	},
+ };
+ 
+ /* Note: called under rcu_read_lock() */
+-- 
+2.43.0
+
