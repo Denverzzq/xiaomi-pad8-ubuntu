@@ -1,0 +1,109 @@
+// Minimal static finger-only live driver using piano-thp's exact C++20 pipeline
+// (no libsystemd dependency, for Stage 2b RAM diagnostic verification).
+#include "calibration.hpp"
+#include "input.hpp"
+#include "live_pipeline.hpp"
+#include "orientation.hpp"
+#include "panel.hpp"
+#include "stream.hpp"
+#include <array>
+#include <cerrno>
+#include <csignal>
+#include <fcntl.h>
+#include <iostream>
+#include <poll.h>
+#include <sys/stat.h>
+#include <system_error>
+#include <time.h>
+#include <unistd.h>
+#include <vector>
+
+namespace {
+volatile std::sig_atomic_t running = 1;
+void stop(int) { running = 0; }
+uint64_t bootTimeNs() {
+    timespec value{};
+    if (clock_gettime(CLOCK_BOOTTIME, &value) < 0)
+        throw std::system_error(errno, std::generic_category(), "clock_gettime");
+    return static_cast<uint64_t>(value.tv_sec) * 1000000000ULL + value.tv_nsec;
+}
+}
+
+int main(int argc, char **argv) {
+    if (argc < 3) {
+        std::cerr << "Usage: yupei-thp-finger CALIBRATION.json /dev/nvt-thp-SPI_DEVICE [seconds]\n";
+        return 2;
+    }
+    int max_seconds = (argc >= 4) ? std::stoi(argv[3]) : 0;
+    int fd = -1;
+    try {
+        const auto file = nvt::readCalibrationFile(argv[1]);
+        const auto &calibration = file.calibration;
+        const auto panel_identity = nvt::readPanelVendor(argv[2]);
+        const auto vendor = panel_identity.vendor;
+        std::cout << nvt::describePanel(panel_identity) << std::endl;
+        if (const auto mismatch = nvt::calibrationMismatch(vendor, file.project_vendor_id))
+            std::cerr << "THP calibration error: " << *mismatch << std::endl;
+        const auto panel = nvt::panelAxes(calibration);
+        nvt::UInputTouch touch(panel.width, panel.height);
+        std::vector<nvt::Slot> panel_slots;
+        uint64_t contact_events = 0;
+        nvt::LivePipeline pipeline(calibration, [&](auto slots) {
+            nvt::panelSlots(slots, calibration, vendor, panel_slots, file.invert_y);
+            touch.report(panel_slots);
+            if (!panel_slots.empty()) {
+                ++contact_events;
+                if (contact_events <= 15 || (contact_events % 30) == 0) {
+                    std::cout << "TOUCH count=" << panel_slots.size()
+                              << " x=" << panel_slots[0].contact.x << " y=" << panel_slots[0].contact.y << std::endl;
+                }
+            }
+        });
+        nvt::StreamReader reader;
+        std::signal(SIGINT, stop);
+        std::signal(SIGTERM, stop);
+        fd = open(argv[2], O_RDONLY | O_NONBLOCK | O_CLOEXEC);
+        if (fd < 0)
+            throw std::system_error(errno, std::generic_category(), "open THP stream");
+        std::cout << "THP_OPENED input=" << touch.sysname()
+                  << " width=" << panel.width << " height=" << panel.height << std::endl;
+        std::array<uint8_t, 16384> bytes{};
+        const uint64_t start_ns = bootTimeNs();
+        while (running) {
+            if (max_seconds > 0 && (bootTimeNs() - start_ns) >= static_cast<uint64_t>(max_seconds) * 1000000000ULL)
+                break;
+            pollfd pfd{fd, POLLIN, 0};
+            const int r = poll(&pfd, 1, 20);
+            if (r < 0) {
+                if (errno == EINTR) continue;
+                throw std::system_error(errno, std::generic_category(), "poll THP stream");
+            }
+            if (pfd.revents & (POLLERR | POLLHUP | POLLNVAL))
+                throw std::runtime_error("THP stream failed or removed");
+            if (pfd.revents & POLLIN) {
+                const ssize_t n = read(fd, bytes.data(), bytes.size());
+                if (n < 0 && (errno == EAGAIN || errno == EINTR)) continue;
+                if (n < 0) throw std::system_error(errno, std::generic_category(), "read THP stream");
+                if (n == 0) break;
+                reader.feed(std::span(bytes.data(), n), [&](const auto &record) {
+                    pipeline.feed(record, bootTimeNs());
+                });
+            }
+            pipeline.expire(bootTimeNs());
+        }
+        pipeline.reset();
+        const auto &s = pipeline.stats;
+        std::cout << "THP_STATS records=" << s.records << " fingers=" << s.fingers
+                  << " pen_frames=" << s.pen_frames << " other=" << s.other_types
+                  << " invalid=" << s.invalid << " disc=" << s.discontinuities
+                  << " baselines=" << s.baselines << " processed=" << s.processed
+                  << " stalls=" << s.stalls << " stale=" << s.stale
+                  << " contact_events=" << contact_events << std::endl;
+        close(fd);
+        return 0;
+    } catch (const std::exception &e) {
+        if (fd >= 0) close(fd);
+        std::cerr << "THP_ERR: " << e.what() << std::endl;
+        return 1;
+    }
+}

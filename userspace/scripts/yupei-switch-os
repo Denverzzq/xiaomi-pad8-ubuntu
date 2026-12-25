@@ -1,0 +1,494 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: MIT
+"""Fail-closed OS switcher for Xiaomi Pad 8 (yupei / SM8735P) Skyward dual-boot.
+
+Why this restores Android's saved 3-partition boot set directly from Skyward's Store:
+  1. SM8735P ABL loads vendor_boot_a alongside recovery_a. When Ubuntu's Linux
+     vendor_boot_a is active, rebooting directly into recovery_a cannot boot the
+     Android GKI recovery kernel.
+  2. Restoring the SHA-256-verified [saved] Android boot set (init_boot ->
+     vendor_boot -> boot) from Skyward's Store on userdata (read-only via
+     SKYWARD AREA extents) and clearing occupied/written in /metadata/skyward/systems.toml:
+       - `android`: boots straight into HyperOS cleanly in one reboot.
+       - `recovery`: ensures stock vendor_boot_a is in place AND Skyward sees
+         clean Android state (zero Held::Rewritten warning), then writes Android
+         BCB ("boot-recovery") to misc and reboots into Skyward Recovery UI.
+
+Matches skyward-block/src/area.rs, skyward-systems/src/{state,store,switch}.rs,
+and skyward-sys/src/bcb.rs byte-for-byte.
+"""
+import argparse
+import fcntl
+import hashlib
+import os
+from pathlib import Path
+import stat
+import struct
+import subprocess
+import sys
+import tempfile
+import tomllib
+
+AREA_HEADER = 4096
+AREA_MAGIC = b"SKYWARD AREA\x00\x00\x00\x01"
+CHUNK = 1 << 20
+BLKGETSIZE64 = 0x80081272
+
+BCB_SIZE = 2048
+CMD_SLICE = slice(0, 32)
+REC_SLICE = slice(64, 832)
+
+
+def find_partition(name: str, by_name_dir: Path | None = None) -> Path:
+    if by_name_dir is not None:
+        cand = by_name_dir / name
+        if cand.exists():
+            return cand
+        raise FileNotFoundError(f"Partition {name!r} not found in {by_name_dir}")
+    for cand in (Path("/dev/disk/by-partlabel") / name, Path("/dev/block/by-name") / name):
+        if cand.exists():
+            return cand
+    for ue in sorted(Path("/sys/class/block").glob("*/uevent")):
+        txt = ue.read_text(errors="ignore")
+        if f"PARTNAME={name}\n" in txt:
+            for line in txt.splitlines():
+                if line.startswith("DEVNAME="):
+                    p = Path("/dev") / line.split("=", 1)[1]
+                    if p.exists():
+                        return p
+    raise FileNotFoundError(f"Could not locate PARTNAME={name} block device")
+
+
+def device_size(path: Path) -> int:
+    st = os.stat(path)
+    if stat.S_ISBLK(st.st_mode):
+        fd = os.open(str(path), os.O_RDONLY)
+        try:
+            buf = fcntl.ioctl(fd, BLKGETSIZE64, b"\x00" * 8)
+            return struct.unpack("<Q", buf)[0]
+        finally:
+            os.close(fd)
+    return st.st_size
+
+
+def drop_cache(fd: int, offset: int = 0, length: int = 0) -> None:
+    if hasattr(os, "posix_fadvise") and hasattr(os, "POSIX_FADV_DONTNEED"):
+        try:
+            os.posix_fadvise(fd, offset, length, os.POSIX_FADV_DONTNEED)
+        except OSError:
+            pass
+
+
+def area_pieces(area: dict, start: int, length: int) -> list[tuple[int, int]]:
+    size = int(area["size"])
+    if start < 0 or length < 0 or start + length > size:
+        raise ValueError(f"Range {start}..{start + length} exceeds area size {size}")
+    end = start + length
+    out: list[tuple[int, int]] = []
+    at = 0
+    for ext in area["extents"]:
+        offset, ext_len = int(ext[0]), int(ext[1])
+        lo = max(start, at)
+        hi = min(end, at + ext_len)
+        if lo < hi:
+            out.append((offset + (lo - at), hi - lo))
+        at += ext_len
+    if at < size:
+        raise ValueError(f"Area extents cover only {at} bytes, expected at least {size}")
+    return out
+
+
+def area_read_exact(fd: int, area: dict, start: int, length: int) -> bytes:
+    chunks: list[bytes] = []
+    for offset, plen in area_pieces(area, start, length):
+        rem = plen
+        pos = offset
+        while rem > 0:
+            data = os.pread(fd, min(rem, CHUNK), pos)
+            if not data:
+                raise EOFError(f"Short read at partition offset {pos}")
+            chunks.append(data)
+            pos += len(data)
+            rem -= len(data)
+    return b"".join(chunks)
+
+
+def area_verify_header(fd: int, area: dict) -> None:
+    drop_cache(fd)
+    header = area_read_exact(fd, area, 0, AREA_HEADER)
+    if len(header) != AREA_HEADER:
+        raise ValueError(f"Expected {AREA_HEADER}-byte area header, got {len(header)}")
+    if header[:16] != AREA_MAGIC:
+        raise ValueError(f"Invalid SKYWARD AREA magic on {area['partition']!r}: {header[:16]!r}")
+    expected_id = bytes.fromhex(area["id"])
+    if len(expected_id) != 16 or header[16:32] != expected_id:
+        raise ValueError(f"SKYWARD AREA id mismatch on {area['partition']!r}")
+    hdr_size = int.from_bytes(header[32:40], "little")
+    if hdr_size != int(area["size"]):
+        raise ValueError(f"SKYWARD AREA size mismatch: header={hdr_size}, state={area['size']}")
+
+
+def area_hash_range(fd: int, area: dict, start: int, length: int) -> str:
+    drop_cache(fd)
+    h = hashlib.sha256()
+    for offset, plen in area_pieces(area, start, length):
+        rem = plen
+        pos = offset
+        while rem > 0:
+            data = os.pread(fd, min(rem, CHUNK), pos)
+            if not data:
+                raise EOFError(f"Short read hashing area at offset {pos}")
+            h.update(data)
+            pos += len(data)
+            rem -= len(data)
+    return h.hexdigest()
+
+
+def copy_area_to_partition(src_fd: int, area: dict, start: int, length: int, dst_path: Path) -> str:
+    dst_sz = device_size(dst_path)
+    if dst_sz != length:
+        raise ValueError(f"Partition {dst_path} size {dst_sz} != expected store size {length}")
+    h = hashlib.sha256()
+    dst_fd = os.open(str(dst_path), os.O_RDWR)
+    try:
+        dst_pos = 0
+        for offset, plen in area_pieces(area, start, length):
+            rem = plen
+            src_pos = offset
+            while rem > 0:
+                data = os.pread(src_fd, min(rem, CHUNK), src_pos)
+                if not data:
+                    raise EOFError(f"Short read from store at offset {src_pos}")
+                written = 0
+                while written < len(data):
+                    n = os.pwrite(dst_fd, data[written:], dst_pos + written)
+                    if n <= 0:
+                        raise OSError(f"Short write to {dst_path} at offset {dst_pos + written}")
+                    written += n
+                h.update(data)
+                src_pos += len(data)
+                dst_pos += len(data)
+                rem -= len(data)
+        os.fsync(dst_fd)
+    finally:
+        os.close(dst_fd)
+    return h.hexdigest()
+
+
+def hash_partition(path: Path, length: int) -> str:
+    fd = os.open(str(path), os.O_RDONLY)
+    try:
+        drop_cache(fd)
+        h = hashlib.sha256()
+        pos = 0
+        rem = length
+        while rem > 0:
+            data = os.pread(fd, min(rem, CHUNK), pos)
+            if not data:
+                raise EOFError(f"Short read verifying {path} at offset {pos}")
+            h.update(data)
+            pos += len(data)
+            rem -= len(data)
+        return h.hexdigest()
+    finally:
+        os.close(fd)
+
+
+def _toml_str(v: str) -> str:
+    esc = (
+        v.replace("\\", "\\\\")
+        .replace('"', '\\"')
+        .replace("\b", "\\b")
+        .replace("\t", "\\t")
+        .replace("\n", "\\n")
+        .replace("\f", "\\f")
+        .replace("\r", "\\r")
+    )
+    return f'"{esc}"'
+
+
+def _toml_val(v) -> str:
+    if isinstance(v, bool):
+        return "true" if v else "false"
+    if isinstance(v, int):
+        return str(v)
+    if isinstance(v, str):
+        return _toml_str(v)
+    if isinstance(v, list):
+        return "[" + ", ".join(_toml_val(x) for x in v) + "]"
+    raise TypeError(f"Unsupported TOML value type: {type(v)!r}")
+
+
+def serialize_state_toml(state: dict) -> str:
+    """Serialize Skyward State dict to TOML compatible with skyward-systems::State::load()."""
+    lines: list[str] = []
+
+    def emit_table(prefix: list[str], tbl: dict) -> None:
+        scalars = [(k, v) for k, v in tbl.items() if not isinstance(v, dict)]
+        subtables = [(k, v) for k, v in tbl.items() if isinstance(v, dict)]
+        if prefix:
+            lines.append("[" + ".".join(prefix) + "]")
+        for k, v in scalars:
+            lines.append(f"{k} = {_toml_val(v)}")
+        if prefix or scalars:
+            lines.append("")
+        for k, v in subtables:
+            emit_table(prefix + [k], v)
+
+    emit_table([], state)
+    return "\n".join(lines).rstrip("\n") + "\n"
+
+
+def atomic_write_toml(path: Path, text: str) -> None:
+    tmp = path.with_suffix(".toml.new")
+    fd = os.open(str(tmp), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    try:
+        os.write(fd, text.encode("utf-8"))
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+    os.replace(tmp, path)
+    dir_fd = os.open(str(path.parent), os.O_RDONLY)
+    try:
+        os.fsync(dir_fd)
+    finally:
+        os.close(dir_fd)
+
+
+def build_bcb(raw: bytes, command: str, args: list[str]) -> bytes:
+    if len(raw) != BCB_SIZE:
+        raise ValueError(f"Expected {BCB_SIZE} bytes, got {len(raw)}")
+    buf = bytearray(raw)
+    cmd_bytes = command.encode("ascii")
+    if len(cmd_bytes) >= 32:
+        raise ValueError("command too long")
+    rec_text = "" if not args else "recovery\n" + "".join(f"{a}\n" for a in args)
+    rec_bytes = rec_text.encode("utf-8")
+    if len(rec_bytes) >= (832 - 64):
+        raise ValueError("recovery args too long")
+    buf[CMD_SLICE] = b"\x00" * 32
+    buf[0 : len(cmd_bytes)] = cmd_bytes
+    buf[REC_SLICE] = b"\x00" * (832 - 64)
+    buf[64 : 64 + len(rec_bytes)] = rec_bytes
+    return bytes(buf)
+
+
+def restore_android_boot_set(
+    state_path: Path,
+    by_name_dir: Path | None = None,
+    dry_run: bool = False,
+) -> bool:
+    """Restore Android's verified saved boot set from Skyward's Store and update systems.toml.
+
+    Returns True if partitions were restored, False if already on Android (or dry-run).
+    """
+    if not state_path.exists():
+        raise FileNotFoundError(f"Skyward state file not found: {state_path}")
+    state = tomllib.loads(state_path.read_text(encoding="utf-8"))
+
+    if state.get("switching") is not None:
+        raise RuntimeError(
+            "Fail-closed: an interrupted Skyward switch is recorded in systems.toml; "
+            "refusing to overwrite boot partitions."
+        )
+
+    occupied = state.get("occupied")
+    if not occupied:
+        print("Boot partitions already hold installed Android system (occupied is unset).")
+        return False
+    if occupied not in ("_a", "_b"):
+        raise ValueError(f"Unexpected occupied slot in systems.toml: {occupied!r}")
+
+    store = state.get("store")
+    saved = state.get("saved")
+    if not isinstance(store, dict) or not isinstance(store.get("area"), dict):
+        raise ValueError("systems.toml is missing [store] / [store.area]")
+    if not isinstance(saved, dict):
+        raise ValueError("systems.toml is missing [saved] Android boot set")
+
+    area = store["area"]
+    boot_sz = int(store["boot"])
+    init_boot_sz = int(store.get("init_boot", 0))
+    vendor_boot_sz = int(store.get("vendor_boot", 0))
+    entry = int(saved["entry"])
+    stride = boot_sz + init_boot_sz + vendor_boot_sz
+    entry_base = AREA_HEADER + entry * stride
+
+    all_parts: list[tuple[str, str, int, int, str]] = [
+        ("boot", f"boot{occupied}", 0, boot_sz, str(saved["boot"]).lower()),
+    ]
+    if init_boot_sz > 0:
+        all_parts.append(
+            ("init_boot", f"init_boot{occupied}", boot_sz, init_boot_sz, str(saved["init_boot"]).lower())
+        )
+    if vendor_boot_sz > 0:
+        all_parts.append(
+            (
+                "vendor_boot",
+                f"vendor_boot{occupied}",
+                boot_sz + init_boot_sz,
+                vendor_boot_sz,
+                str(saved["vendor_boot"]).lower(),
+            )
+        )
+
+    for key, _, _, _, digest in all_parts:
+        if len(digest) != 64:
+            raise ValueError(f"Invalid saved SHA-256 for {key}: {digest!r}")
+
+    resolved_targets: dict[str, Path] = {}
+    for key, part_name, _, size, _ in all_parts:
+        dev = find_partition(part_name, by_name_dir)
+        actual_sz = device_size(dev)
+        if actual_sz != size:
+            raise ValueError(f"Partition {part_name} ({dev}) size {actual_sz} != store size {size}")
+        resolved_targets[key] = dev
+
+    store_dev = find_partition(str(area["partition"]), by_name_dir)
+    src_fd = os.open(str(store_dev), os.O_RDONLY)
+    try:
+        area_verify_header(src_fd, area)
+        print(f"Verified SKYWARD AREA header on {store_dev} (id={area['id'][:8]}..., size={area['size']})")
+
+        for key, part_name, within, size, expected in all_parts:
+            got = area_hash_range(src_fd, area, entry_base + within, size)
+            if got != expected:
+                raise RuntimeError(
+                    f"Fail-closed: Store entry {entry} {key} SHA-256 mismatch "
+                    f"(expected {expected}, got {got}); aborting with ZERO writes."
+                )
+            print(f"  [OK] store[{entry}].{key} ({size} B) sha256={got[:16]}...")
+
+        written = state.get("written")
+        if isinstance(written, dict):
+            for key, part_name, _, size, _ in all_parts:
+                exp_w = str(written.get(key, "")).lower()
+                if exp_w:
+                    cur = hash_partition(resolved_targets[key], size)
+                    if cur != exp_w:
+                        print(
+                            f"  [WARN] Current {part_name} differs from systems.toml [written] "
+                            f"(expected {exp_w[:12]}..., on-flash {cur[:12]}...); proceeding with verified Android [saved] restore.",
+                            file=sys.stderr,
+                        )
+
+        order = [p for p in all_parts if p[0] == "init_boot"]
+        order += [p for p in all_parts if p[0] == "vendor_boot"]
+        order += [p for p in all_parts if p[0] == "boot"]
+
+        if dry_run:
+            names = " -> ".join(p[1] for p in order)
+            print(f"[DRY-RUN] Verified all saved images. Would write: {names} and clear occupied/written.")
+            return False
+
+        for key, part_name, within, size, expected in order:
+            dst = resolved_targets[key]
+            print(f"  Writing {part_name} ({size} B) -> {dst} ...")
+            wrote_sha = copy_area_to_partition(src_fd, area, entry_base + within, size, dst)
+            if wrote_sha != expected:
+                raise RuntimeError(f"Write digest mismatch for {part_name}: {wrote_sha} != {expected}")
+
+        for key, part_name, _, size, expected in order:
+            dst = resolved_targets[key]
+            rb_sha = hash_partition(dst, size)
+            if rb_sha != expected:
+                raise RuntimeError(
+                    f"Readback verification FAILED for {part_name}: got {rb_sha}, expected {expected}"
+                )
+            print(f"  [VERIFIED] {part_name} readback sha256={rb_sha[:16]}...")
+    finally:
+        os.close(src_fd)
+
+    state.pop("occupied", None)
+    state.pop("written", None)
+    state.pop("switching", None)
+    atomic_write_toml(state_path, serialize_state_toml(state))
+    print(f"Updated {state_path}: cleared occupied/written (Android is now active).")
+    return True
+
+
+def write_recovery_bcb(misc: Path, dry_run: bool = False) -> None:
+    if dry_run:
+        raw = bytes(BCB_SIZE)
+        out = build_bcb(raw, "boot-recovery", [])
+        print(f"[DRY-RUN] misc={misc} cmd={out[0:16]!r} rec={out[64:80]!r}")
+        return
+    fd = os.open(str(misc), os.O_RDWR)
+    try:
+        raw = os.pread(fd, BCB_SIZE, 0)
+        new_bcb = build_bcb(raw, "boot-recovery", [])
+        os.pwrite(fd, new_bcb, 0)
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+    print(f"BCB written to {misc} (command=boot-recovery, args=[]).")
+
+
+def mount_metadata_and_restore(dry_run: bool) -> bool:
+    meta_dev = find_partition("metadata")
+    try:
+        ud_dev = find_partition("userdata")
+        if os.stat(meta_dev).st_rdev == os.stat(ud_dev).st_rdev:
+            raise RuntimeError("Safety abort: metadata resolves to same block device as userdata!")
+    except FileNotFoundError:
+        pass
+
+    subprocess.run(["modprobe", "f2fs"], check=True)
+    mnt = Path(tempfile.mkdtemp(prefix="yupei-metadata-"))
+    mounted = False
+    try:
+        opts = ["-o", "ro"] if dry_run else []
+        subprocess.run(["mount", "-t", "f2fs", *opts, str(meta_dev), str(mnt)], check=True)
+        mounted = True
+        return restore_android_boot_set(mnt / "skyward" / "systems.toml", dry_run=dry_run)
+    finally:
+        if mounted:
+            subprocess.run(["umount", str(mnt)], check=False)
+        try:
+            mnt.rmdir()
+        except OSError:
+            pass
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser(
+        description="Fail-closed Xiaomi Pad 8 (yupei) dual-boot switcher (Android / Skyward Recovery)"
+    )
+    ap.add_argument(
+        "target",
+        choices=["android", "recovery"],
+        help="Target: android (direct reboot to HyperOS) or recovery (restore stock vendor_boot & reboot to Skyward UI)",
+    )
+    ap.add_argument("--dry-run", action="store_true", help="Verify Store & metadata read-only; do not write or reboot")
+    ap.add_argument("--no-reboot", action="store_true", help="Perform restore/BCB update without rebooting")
+    ap.add_argument("--state-file", type=Path, default=None, help=argparse.SUPPRESS)
+    ap.add_argument("--by-name-dir", type=Path, default=None, help=argparse.SUPPRESS)
+    ns = ap.parse_args()
+
+    if ns.state_file is None and os.geteuid() != 0:
+        print("Error: must run as root (use sudo)", file=sys.stderr)
+        return 1
+
+    if ns.state_file is not None:
+        restore_android_boot_set(ns.state_file, by_name_dir=ns.by_name_dir, dry_run=ns.dry_run)
+    else:
+        mount_metadata_and_restore(dry_run=ns.dry_run)
+
+    if ns.target == "recovery":
+        misc = find_partition("misc", ns.by_name_dir)
+        write_recovery_bcb(misc, dry_run=ns.dry_run)
+
+    if ns.dry_run or ns.no_reboot:
+        return 0
+
+    os.sync()
+    if ns.target == "recovery":
+        print("Rebooting into Skyward Recovery (via misc BCB boot-recovery)...")
+    else:
+        print("Rebooting into HyperOS (Android)...")
+    subprocess.run(["systemctl", "reboot"], check=False)
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

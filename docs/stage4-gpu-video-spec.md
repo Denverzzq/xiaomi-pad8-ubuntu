@@ -85,7 +85,7 @@
 
 ## 二、用户态 Mesa 26.x 对 Adreno 825 的支持现状与 Stage 4b 集成路线
 
-通过核查上游 Mesa GitLab 仓库（`26.0`、`26.2` 与 `main` 分支）以及参考项目 `xiaomipad-8pro-mainline-main/mesa/` 打包体系，得出以下明确结论：
+通过核查上游 Mesa GitLab 仓库（`26.0`、`26.2` 与 `main` 分支）以及参考项目 `xiaomipad-8pro-mainline/mesa/` 打包体系，得出以下明确结论：
 
 1. **Ubuntu 26.04 默认 Mesa 26.0.x 与 8 Pro 所用 Mesa 26.2.6 均尚未包含 Adreno 825**：
    - `26.0` 分支中仅有占位型 `FD830` 定义；
@@ -103,7 +103,7 @@
      - `e9532f4a`（`tu/a8xx: Add and handle QCTDD11454083_indexed_draw_degenerate_prims quirk`）
 3. **Stage 4b 已落地集成路线（实机验收详见第五节）**：
    - 采用 **Mesa 26.2.6（`-Dllvm=disabled`）+ 8 Pro 已验证的 10 项 A8xx/Freedreno/Turnip/ir3 补丁 + 回移上游 `d6007622`/`901c006e`/`f6e1717e`/`791d6d0f`/`955dffdd` 的 `yupei-adreno825.patch`**；
-   - Stage 4b 已在纯 RAM Ubuntu 26.04 环境下通过覆盖包完成 GLES 3.2、Vulkan 1.4.354 Turnip、144 Hz 原生 GNOME Wayland 硬件合成及 GStreamer V4L2 6 路硬编解码验收（详见第五节）；后续 Stage 6 持久化落盘时沿用 `xiaomipad-8pro-mainline-main/mesa/` 同款 Ubuntu `resolute` 宿主同名 `.deb` 打包方式原位替换 `/usr/lib/aarch64-linux-gnu`。
+   - Stage 4b 已在纯 RAM Ubuntu 26.04 环境下通过覆盖包完成 GLES 3.2、Vulkan 1.4.354 Turnip、144 Hz 原生 GNOME Wayland 硬件合成及 GStreamer V4L2 6 路硬编解码验收（详见第五节）；后续 Stage 6 持久化落盘时沿用 `xiaomipad-8pro-mainline/mesa/` 同款 Ubuntu `resolute` 宿主同名 `.deb` 打包方式原位替换 `/usr/lib/aarch64-linux-gnu`。
 
 ---
 

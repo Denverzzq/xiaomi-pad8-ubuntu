@@ -37,7 +37,7 @@
 | 3 | `drivers/clk/qcom/tcsrcc-sm8735.c` + `Kconfig`/`Makefile` | `tcsrcc-tuna.c` | SM8735 TCSR 参考时钟控制器（`qcom,sm8735-tcsr`，提前随 Stage 1 落地，为 USB/UFS/PHY 奠基） |
 | 4 | `drivers/pinctrl/qcom/pinctrl-sm8735.c` + `Kconfig.msm`/`Makefile` | `pinctrl-tuna.c`（192 GPIO）对照 `pinctrl-sm8750.c` | 主线风格 SM8735 TLMM 引脚控制器（`qcom,sm8735-tlmm`，2314 行） |
 | 5 | `drivers/clk/qcom/clk-rpmh.c` & `drivers/pmdomain/qcom/rpmhpd.c` | `tuna_rpmh_clocks` + `stage1-soc-map.json` | 新增 `qcom,sm8735-rpmh-clk` 与 `qcom,sm8735-rpmhpd`（ARC 供电域：`cx`/`ebi`/`gfx`/`lcx`/`lmx`/`mmcx`/`mxc`/`mx`/`nsp`） |
-| 6 | `arch/arm64/boot/dts/qcom/sm8735.dtsi`（最小版） | `sm8750.dtsi` + [stage1-soc-map.json](../work/stock-dt/stage1-soc-map.json) | 8 核 ARMv9.2 + PSCI、GICv3（`0x17100000`）、PDC（`0x0b220000`）、Timer、完整 `reserved-memory`、`cmd-db`（`0x81c60000`）、`apps_rsc`（`0x17a00000`）、`gcc`、`tcsrcc`、`tlmm`、`spmi`、`ssusb@a600000` + `hsphy@88e3000` |
+| 6 | `arch/arm64/boot/dts/qcom/sm8735.dtsi`（最小版） | `sm8750.dtsi` + `stage1-soc-map.json`（由原厂 `tunap` DTB 提取） | 8 核 ARMv9.2 + PSCI、GICv3（`0x17100000`）、PDC（`0x0b220000`）、Timer、完整 `reserved-memory`、`cmd-db`（`0x81c60000`）、`apps_rsc`（`0x17a00000`）、`gcc`、`tcsrcc`、`tlmm`、`spmi`、`ssusb@a600000` + `hsphy@88e3000` |
 | 7 | `arch/arm64/boot/dts/qcom/sm8735-xiaomi-yupei.dts`（最小版）+ `Makefile` | `sm8750-xiaomi-piano.dts` + `yupei` DTBO | `xiaomi,mainline-model = "Xiaomi Pad 8"`、`xiaomi,mainline-compatible = "xiaomi,yupei", "qcom,sm8735"`、`ramoops@a3500000`、`simple-framebuffer@fc800000`、`pm7550ba@7` `eusb2-repeater@fd00`、USB2 `dr_mode = "peripheral"` |
 | 8 | `arch/arm64/configs/yupei-diagnostic.config` | `piano-diagnostic.config` | 开启 `CONFIG_SM_GCC_8735=y`、`CONFIG_SM_TCSRCC_8735=y`、`CONFIG_PINCTRL_SM8735=y`、`CONFIG_QCOM_ABL_ROOT_IDENTITY=y`、`CONFIG_DRM_SIMPLEDRM=y`、`CONFIG_PSTORE_RAM=y`、`CONFIG_USB_CONFIGFS_NCM=y` |
 
@@ -47,8 +47,8 @@
 
 ### 4.1 离线打包与隔离校验
 1. 交叉编译内核与板级 DTB：`make ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- Image qcom/sm8735-xiaomi-yupei.dtb`。
-2. DTBO 安全隔离校验：运行 [work/tools/prepare-boot-dtb-yupei.py](../work/tools/prepare-boot-dtb-yupei.py)，使用 `ufdt_apply_overlay` 对 `sm8735-xiaomi-yupei.dtb` + `tunap-base-0x2b6.dtb` + 原厂 DTBO 执行模拟合并，确认 **0 硬件节点污染** 且 `arch_timer` 导出正常。
-3. 打包 v2 纯 RAM 诊断镜像（体积 `38.08 MiB`，远小于 `96 MiB` `boot_a` 上限，复用 8 Pro [initramfs/init](../xiaomipad-8pro-mainline-main/initramfs/init)）。
+2. DTBO 安全隔离校验：运行 [tools/prepare-boot-dtb-yupei.py](../tools/prepare-boot-dtb-yupei.py)，使用 `ufdt_apply_overlay` 对 `sm8735-xiaomi-yupei.dtb` + `tunap-base-0x2b6.dtb` + 原厂 DTBO 执行模拟合并，确认 **0 硬件节点污染** 且 `arch_timer` 导出正常。
+3. 打包 v2 纯 RAM 诊断镜像（体积 `38.08 MiB`，远小于 `96 MiB` `boot_a` 上限，复用 8 Pro [userspace/initramfs/init](../userspace/initramfs/init)）。
 
 ### 4.2 实机验收汇总（`work/stage1-out/stage1-live-capture.txt`）
 

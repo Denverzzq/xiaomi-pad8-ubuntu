@@ -1,7 +1,7 @@
 # 小米平板 8（`yupei` / SM8735P）Stage 5a+ Wi-Fi 与 Stage 6 外设及双系统工程规格
 
-> **文档状态**：✅ Stage 5a+ Wi-Fi 全栈实机验收通过（`yupei/stage5-wifi` @ `cb90805f7`：Level 1 QMI/CE/SRNG + Level 2 HTC/WMI/`phy0`/`wlan0` + Level 3 三频段真实扫描 13 AP 零崩溃通过）  
-> **内核基线**：`yupei/stage5` @ `ef55ccbfc`（Stage 1–5c 全栈实机验收通过）；Wi-Fi 分支 `yupei/stage5-wifi` @ `cb90805f7`  
+> **文档状态**：✅ **Stage 5a+ Wi-Fi 与 Stage 6A 进阶外设/传感器/WCN7750 Wi-Fi+BT 共存均已实机纯 RAM 验收通过**（`yupei/stage6` @ `c82e4371b`：WCN7750 Wi-Fi+BT 并发共存 + 红外 `ir-spi` + 笔无线充 `sc96231` + ADSP SSC 四传感器 `lsm6dso`/`qmc6308`/`stk3bcx` + ARM64 `.deb` 包全部通过，**准备进入 Stage 6B 双系统落盘**）  
+> **内核基线**：`yupei/stage6` @ `c82e4371b`（基于 `yupei/stage5-wifi` @ `cb90805f7` / `yupei/stage5` @ `ef55ccbfc`）  
 > **硬件边界**：仅适用于 **小米平板 8（`yupei`，型号 `25097RP43C`，SM8735P / `TunaP`）**，严禁与 Pad 8 Pro（`piano` / SM8750P）混淆。  
 > **安全红线**：持久化落盘前必须完成全量分区 + 6 个 UFS LUN 的 GPT 双端 SHA-256 备份并经用户明确批准；绝不刷写 `dtbo`、`vbmeta`、`persist` 或任何 `_b` 槽分区。
 
@@ -49,20 +49,25 @@
 
 ---
 
-## 二、Stage 6A：进阶外设分级与接入清单
+## 二、Stage 6A：进阶外设分级与实机验收清单
 
-| 外设 | 驱动与资产现状 | 关键硬件参数（`yupei`） | 风险 / 工期 |
+| 外设 | 状态与验收结论 | 关键硬件参数与实机实测（`yupei`） | 归档产物 |
 |---|---|---|---|
-| **红外发射（`ir-spi`）** | ✅ 内核树已有 `xiaomi,piano-ir-spi`（免 regulator，19.2 MHz） | `qupv3_2` 下 `spi10@888000`（`GIC_SPI 0x248`, `GCC_QUPV3_WRAP2_S2_CLK`, `gpio56..59`） | 🟢 极低 / 数小时 |
-| **手写笔无线充（`sc96231`）** | ✅ 内核树已有 `southchip,sc96231`（已原生处理与 `switch-lid` 共享 `NONEXCLUSIVE` GPIO） | `i2c8@880000` `@0x38`：`rx-int=GPIO29`, `txon=GPIO38`, `boost=GPIO79`, `lp-nen=GPIO98`, 6 路笔 Hall（`28/135/167/157/137/168`）, 护套 GPIO（`134/46`） | 🟢 低 / 0.5 天 |
-| **ADSP SSC 传感器（自动旋屏/光感）** | ✅ 内核零改动（Stage 3b FastRPC 就绪）；私有配置齐全（`odm` 71 文件 + `vendor` 7 文件 + `persist` 213 文件） | 复用 8 Pro `build-sensors-debs.py` 构建 `yupei-sensors` + `yupei-iio-sensor-proxy`；实机核准 `ACCEL_MOUNT_MATRIX` 坐标系 | 🟢 低 / 0.5–1 天 |
-| **摄像头（OV13B10 + OV08D10）** | ❌ 缺 `camcc-sm8735`、`cambistmclkcc`、`qcom,sm8735-camss`、`ov13b10.c` DT 支持及 `libcamera` 3A 调优 | 后 `OV13B10`+`CN3927V`（`cci1`, `csiphy3`, `MCLK3=GPIO67`, `RST=GPIO184`）；前 `OV08D10`（`cci0`, `csiphy4`, `MCLK4=GPIO68`, `RST=GPIO123`） | 🔴 高 / 独立后置 Stage 6C |
+| **WCN7750 Wi-Fi + BT 并发共存** | ✅ **实机通过**（`yupei/stage6` @ `c82e4371b`） | 根治 `gpio80`（`wcn_sw_ctrl`）严格 pinmux 与 `hci_uart_qca` `swctrl-gpios` 冲突：将 `wcn_sw_ctrl_default`（`gpio80`, `function = "wcn_sw_ctrl"`, `bias-pull-down`）提升为 `&tlmm` 默认 HOG 状态（保证 WPSS/Wi-Fi 无论探测顺序均可见硬件 `wcn_sw_ctrl`），并从 `&bluetooth` 移除仅用于调试打印的可选 `swctrl-gpios`；纯 RAM 同次启动实测 `hci0`（`qca/ornbtfw10.mbn` + `ornnv10.bin`，`BTFW.ORNE.1.0.0-00178-PATCHZ-1.119460.5_DEF`）与 `wlan0`（`ath12k`）**并发在线**：`wlan0` UP 状态下 BLE 扫描发现 **179 台唯一设备 / 1,142 条广播**（RSSI `-109..-53 dBm`），`hci0` UP 状态下 Wi-Fi 两次扫描分别发现 **63 / 47 个真实 AP**（2.4/5 GHz），全程 **0 `SW_CTRL`/`pin-80` 错误、0 WPSS crash、0 SMMU fault** | `yupei-stage6a-wifi-bt-coex.patch`、`stage6a-wifi-bt-coex-capture.txt` |
+| **红外发射（`ir-spi`）** | ✅ **实机通过**（`yupei/stage6` @ `675a24ded`） | `qupv3_2` 下 `spi10@888000`（`GIC_SPI 584`, `GCC_QUPV3_WRAP2_S2_CLK`, `gpio56..59`，空闲/休眠 `gpio57` `output-low`）挂载 `xiaomi,piano-ir-spi`（19.2 MHz）；实机注册 `/sys/class/rc/rc0` + `/dev/lirc0`（`FEATURES=0x302`），38 kHz / 40% 占空比 NEC 帧发送 `IR_TX_OK` 零报错 | `yupei-stage6a-kernel.patch` |
+| **手写笔无线充（`sc96231`）** | ✅ **实机通过**（`yupei/stage6` @ `675a24ded`） | `i2c8@880000`（`GIC_SPI 373`, `GCC_QUPV3_WRAP2_S0_CLK`, `gpio0..1`）`@0x38` 挂载 `southchip,sc96231`；`pen_boost` 固定稳压器（`GPIO79`）、`enable=GPIO38`、`lp-enable=GPIO98`、`irq=GPIO29`、6 路笔 Hall（`28/135/167/157/137/168`）、护套 GPIO（`134` 与 `switch-lid` 经 `gpio-shared-proxy` 共享、`46` 归 `sc96231` 独占，移除 `gpio-keys` 冗余 `switch-table` 根治 Linux 7.4 `gpiolib-shared` 多索引查找冲突）；实机通过 I2C 握手读出 **`firmware 0x7`**，注册 `sc96231-pen` 与 `Xiaomi Piano Pen Dock`，与 `gpio-keys` 零冲突 | `yupei-stage6a-kernel.patch` |
+| **ADSP SSC 传感器（自动旋屏/光感）** | ✅ **实机通过**（纯 RAM + ARM64 `.deb`） | 复用 8 Pro 固定上游源码与补丁适配 `build-sensors-debs-yupei.py`，产出 `yupei-sensors_0.1+20261225.1_arm64.deb`（含 71 ODM + 6 Vendor 静态配置，**不含私有 `persist` 标定**）与 `yupei-iio-sensor-proxy_3.9+yupei20261225.1_arm64.deb`；实机 `hexagonrpcd` 挂载 `/dev/fastrpc-adsp-secure` + 本机 `persist` 注册表，经 `ssccli` 实测全部 4 颗物理传感器实时出数：**加速度计 `lsm6dso`**（`X=+8.38, Y=-0.09, Z=+5.01 m/s²`，`|g|=9.76 m/s²`，横屏支架下 `+X` 重力经 `ACCEL_MOUNT_MATRIX="0, 1, 0; -1, 0, 0; 0, 0, 1"` 精确映射为 `-Y` 标准 `normal` 方向）、**陀螺仪 `lsm6dso`**（静置底噪 `~0.001..0.005 rad/s`）、**磁力计 `qmc6308`**（`X=+17.47, Y=-7.48, Z=+34.14 μT`，`|B|=39.1 μT`）、**环境光 `stk3bcx`**（`119–143 Lux`）；全程 **0 ADSP crash / 0 FastRPC 错误 / 0 SMMU fault** | `work/stage6-out/sensors/*.deb`、`stage6a-peripherals-sensors-capture.txt` |
+| **摄像头（OV13B10 + OV08D10）** | ⏸️ **后置 Stage 6C**（高复杂度） | 后 `OV13B10`+`CN3927V`（`cci1`, `csiphy3`, `MCLK3=GPIO67`, `RST=GPIO184`）；前 `OV08D10`（`cci0`, `csiphy4`, `MCLK4=GPIO68`, `RST=GPIO123`），缺 `camcc-sm8735`/`qcom,sm8735-camss` | 独立后置 Stage 6C |
 
 ---
 
-## 三、Stage 6B：Android / Ubuntu 26.04 双系统持久化落盘改造清单
+## 三、Stage 6B：Android / Ubuntu 26.04 双系统持久化落盘方案索引
 
-Pad 8 与 8 Pro 的 LUN4 启动三分区容量完全一致（`boot_a` 96 MiB / `init_boot_a` 8 MiB / `vendor_boot_a` 96 MiB，4096 B 扇区，Boot Image v4），沿用“单 A 槽轮转 + Fail-Closed 强校验 + 维护 RAM 镜像”机制，需完成以下 7 处 `yupei` 专属改造：
+> **⚠️ 主方案变更说明**：Stage 6B 已正式确立 **Skyward 路线 1（零 GPT 修改 + 单 A 槽 3 分区轮换 + `userdata` Pinned Extents / `/skyward/map`）** 为主实施方案，完整工程规格请直接参阅 **[stage6b-skyward-dualboot-spec.md](stage6b-skyward-dualboot-spec.md)**。以下原 8 Pro 式独立 GPT 分区拆分方案保留作为备选回退（Alternative Fallback）。
+
+### 3.1 备选回退方案：独立 GPT 分区拆分改造清单
+
+Pad 8 与 8 Pro 的 LUN4 启动三分区容量完全一致（`boot_a` 96 MiB / `init_boot_a` 8 MiB / `vendor_boot_a` 96 MiB，4096 B 扇区，Boot Image v4），若不采用 Skyward 路线 1 而回退至“单 A 槽轮转 + 独立 GPT 拆分 + Fail-Closed 强校验 + 维护 RAM 镜像”机制，需完成以下 7 处 `yupei` 专属改造：
 
 1. **持久化内核与主板 DTS**：将 `sm8735-xiaomi-yupei.dts` 的 `&ufs_mem_hc` 切为 `status = "okay"`，确认 `CONFIG_SCSI_UFSHCD*`/`CONFIG_PHY_QCOM_QMP_UFS`/`CONFIG_NVMEM_SPMI_SDAM=m`/`CONFIG_NVMEM_REBOOT_MODE=m` 就绪。
 2. **DTBO 隔离绑定**：使用 `prepare-boot-dtb-yupei.py` 绑定本机 A 槽 `OS4.0.12.0` `dtbo_a`（145 fixups）。

@@ -1,0 +1,161 @@
+#!/usr/bin/env python3
+import os
+import subprocess
+from pathlib import Path
+
+def rtxt(p, default="N/A"):
+    try:
+        return Path(p).read_text().strip()
+    except Exception:
+        return default
+
+def rint(p):
+    try:
+        return int(Path(p).read_text().strip())
+    except Exception:
+        return None
+
+def run_cmd(cmd):
+    try:
+        r = subprocess.run(cmd, capture_output=True, text=True, timeout=3)
+        return r.stdout.strip()
+    except Exception:
+        return ""
+
+print("===================================================================")
+print("  Xiaomi Pad 8 (yupei / SM8735P) Live Hardware Status")
+print("===================================================================")
+
+# 1. Battery (xiaomi-qbg-battery)
+bat = Path("/sys/class/power_supply/xiaomi-qbg-battery")
+soc = rtxt(bat / "capacity")
+bstat = rtxt(bat / "status")
+v_uv = rint(bat / "voltage_now")
+i_ua = rint(bat / "current_now")
+t_dc = rint(bat / "temp")
+thr_end = rtxt(bat / "charge_control_end_threshold")
+thr_start = rtxt(bat / "charge_control_start_threshold")
+beh = rtxt(bat / "charge_behaviour")
+
+v_str = f"{v_uv/1e6:.3f} V" if v_uv is not None else "N/A"
+i_str = f"{i_ua/1e3:+.1f} mA" if i_ua is not None else "N/A"
+p_str = f"{(v_uv * i_ua) / 1e12:+.2f} W" if (v_uv is not None and i_ua is not None) else "N/A"
+t_str = f"{t_dc/10.0:.1f} C" if t_dc is not None else "N/A"
+
+print("\n[Battery / xiaomi_qbg]")
+print(f"  SOC: {soc}%  |  Status: {bstat}  |  Temp: {t_str}")
+print(f"  Vbat: {v_str}  |  Ibat: {i_str}  |  Power: {p_str}")
+print(f"  Charge Limit: end={thr_end}% (start={thr_start}%, behaviour={beh})")
+print("  Tip (80% protection): echo 80  | sudo tee /sys/class/power_supply/xiaomi-qbg-battery/charge_control_end_threshold")
+print("  Tip (100% full)     : echo 100 | sudo tee /sys/class/power_supply/xiaomi-qbg-battery/charge_control_end_threshold")
+
+# 2. USB Input (xiaomi-mca-usb)
+usb = Path("/sys/class/power_supply/xiaomi-mca-usb")
+u_on = rtxt(usb / "online")
+u_v = rint(usb / "voltage_now")
+u_i = rint(usb / "current_now")
+u_icl = rint(usb / "input_current_limit")
+u_fcc = rint(usb / "constant_charge_current")
+u_type = rtxt(usb / "usb_type", rtxt(usb / "type"))
+u_v_str = f"{u_v/1e6:.3f} V" if u_v is not None else "N/A"
+u_i_str = f"{u_i/1e3:.1f} mA" if u_i is not None else "N/A"
+u_p_str = f"{(u_v * u_i) / 1e12:.2f} W" if (u_v is not None and u_i is not None) else "N/A"
+u_icl_str = f"{u_icl/1e3:.0f} mA" if u_icl is not None else "N/A"
+u_fcc_str = f"{u_fcc/1e3:.0f} mA" if u_fcc is not None else "N/A"
+
+print("\n[USB Input / xiaomi-mca-usb]")
+print(f"  Online: {u_on}  |  VBUS: {u_v_str}  |  IBUS: {u_i_str}  |  Pin: {u_p_str}")
+print(f"  USB Type: {u_type}  |  ICL: {u_icl_str}  |  FCC: {u_fcc_str}")
+
+# 3. TI bq25960 Charge Pump
+cp = Path("/sys/class/power_supply/bq25980-charger")
+cp_stat = rtxt(cp / "status")
+cp_health = rtxt(cp / "health")
+cp_type = rtxt(cp / "charge_type")
+cp_v = rint(cp / "voltage_now")
+cp_i = rint(cp / "current_now")
+cp_v_str = f"{cp_v/1e6:.3f} V" if cp_v is not None else "N/A"
+cp_i_str = f"{cp_i/1e3:.1f} mA" if cp_i is not None else "N/A"
+
+cp_en_str = "run with sudo for regmap"
+cp_mode_str = cp_type
+tdie_str = "run with sudo for regmap"
+reg_path = Path("/sys/kernel/debug/regmap/11-0065/registers")
+if reg_path.exists() and os.access(reg_path, os.R_OK):
+    regs = {}
+    for line in reg_path.read_text().splitlines():
+        if ":" in line:
+            k, v = line.split(":", 1)
+            try:
+                regs[int(k.strip(), 16)] = int(v.strip(), 16)
+            except ValueError:
+                pass
+    if 0x0f in regs:
+        r0f = regs[0x0f]
+        chg_en = bool(r0f & 0x10)
+        bypass = bool(r0f & 0x08)
+        state_lbl = "ENABLED" if chg_en else "Standby"
+        cp_en_str = f"{state_lbl} (CTRL2=0x{r0f:02x})"
+        cp_mode_str = "1:1 Bypass" if bypass else "2:1 SC (Fast)"
+    if 0x37 in regs and 0x38 in regs:
+        raw_t = ((regs[0x37] & 0x01) << 8) | (regs[0x38] & 0xff)
+        tdie_str = f"{raw_t * 0.5:.1f} C"
+
+print("\n[TI bq25960 Charge Pump (I2C 11-0065)]")
+print(f"  Status: {cp_stat}  |  Health: {cp_health}  |  Type: {cp_type}")
+print(f"  CP State: {cp_en_str}  |  Mode: {cp_mode_str}  |  TDIE: {tdie_str}")
+print(f"  ADC VBUS: {cp_v_str}  |  ADC IBUS: {cp_i_str}")
+
+# 4. Suspend (s2idle) & CPUidle
+s_ok = rtxt("/sys/power/suspend_stats/success")
+s_fail = rtxt("/sys/power/suspend_stats/fail")
+s_last = rtxt("/sys/power/suspend_stats/last_failed_dev", "")
+print("\n[Suspend (s2idle) & Deep CPUidle]")
+print(f"  s2idle success={s_ok}  fail={s_fail}  last_failed_dev='{s_last}'")
+for cpu in (0, 7):
+    parts = []
+    for st in sorted(Path(f"/sys/devices/system/cpu/cpu{cpu}/cpuidle").glob("state*")):
+        parts.append(f"{rtxt(st/'name')}={rtxt(st/'usage')}")
+    print(f"  cpu{cpu} cpuidle usage: " + ", ".join(parts))
+
+# 5. Bluetooth & Audio
+bt_out = run_cmd(["bluetoothctl", "show"])
+bt_pwr = "unknown"
+bt_disc = "unknown"
+for line in bt_out.splitlines():
+    s = line.strip()
+    if s.startswith("Powered:"):
+        bt_pwr = s.split(":", 1)[1].strip()
+    elif s.startswith("Discovering:"):
+        bt_disc = s.split(":", 1)[1].strip()
+hci_list = sorted(os.listdir("/sys/class/bluetooth")) if Path("/sys/class/bluetooth").exists() else []
+
+cards = rtxt("/proc/asound/cards").replace("\n", " | ")
+amp_caps = []
+for d in ("15-006c", "15-006d", "15-006e", "15-006f"):
+    st = rtxt(f"/sys/bus/i2c/devices/{d}/status", "")
+    if st:
+        toks = dict(x.split("=", 1) for x in st.split() if "=" in x)
+        amp_caps.append(f"{d[-2:]}(vol={toks.get('vol','?')},flt={toks.get('faults','?')})")
+
+print("\n[Bluetooth & Audio]")
+print(f"  HCI: {', '.join(hci_list) or 'none'}  |  Powered: {bt_pwr}  |  Discovering: {bt_disc}")
+print(f"  ALSA: {cards}")
+print(f"  4x SIA9187: {', '.join(amp_caps) or 'N/A'} (HW hard cap=12, Playback r14=0x23c8)")
+
+# 6. Recent charging / charge-pump kernel log (last 6 matching lines)
+print("\n[Recent Charging / CP Kernel Log (last 6)]")
+dm = run_cmd(["dmesg"])
+if not dm:
+    print("  (run with sudo to inspect dmesg)")
+else:
+    q_lines = [
+        ln for ln in dm.splitlines()
+        if any(k in ln.lower() for k in ("xiaomi_qbg", "xiaomi-qbg", "bq259"))
+    ]
+    if not q_lines:
+        print("  (no xiaomi_qbg / bq259 messages yet)")
+    else:
+        for ln in q_lines[-6:]:
+            print(f"  {ln}")
+print("===================================================================")

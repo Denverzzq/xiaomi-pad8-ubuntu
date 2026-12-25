@@ -1,0 +1,143 @@
+From b24a962f15e1f806e86856d37d6e257541e2bf61 Mon Sep 17 00:00:00 2001
+From: yupei-dev <yupei-dev@localhost>
+Date: Fri, 25 Dec 2026 22:32:32 +0800
+Subject: [PATCH 23/23] arm64: dts: qcom: sm8735-xiaomi-yupei: finalize CCI
+ pull-ups, 0x10 sensor addresses, and ov08d10 fwnode props
+
+- Enable internal pull-up with 2mA drive strength on cci0_default and
+  cci1_default in sm8735.dtsi so CCI I2C lines idle high.
+- Set verified 7-bit I2C address 0x10 for both front (ov08d10) and rear
+  (ov13b10) camera sensors on Xiaomi Pad 8 (yupei).
+- Register v4l2 fwnode device properties (orientation/rotation) in
+  ov08d10 so libcamera identifies the front camera orientation.
+---
+ arch/arm64/boot/dts/qcom/sm8735-xiaomi-yupei.dts | 14 +++++++-------
+ arch/arm64/boot/dts/qcom/sm8735.dtsi             | 16 ++++++++--------
+ drivers/media/i2c/ov08d10.c                      | 12 +++++++++++-
+ 3 files changed, 26 insertions(+), 16 deletions(-)
+
+diff --git a/arch/arm64/boot/dts/qcom/sm8735-xiaomi-yupei.dts b/arch/arm64/boot/dts/qcom/sm8735-xiaomi-yupei.dts
+index 637c758bf..6f8b908c8 100644
+--- a/arch/arm64/boot/dts/qcom/sm8735-xiaomi-yupei.dts
++++ b/arch/arm64/boot/dts/qcom/sm8735-xiaomi-yupei.dts
+@@ -1224,10 +1224,10 @@ &cci0 {
+ };
+ 
+ &cci0_i2c0 {
+-	/* Front 8MP camera (OV08D10); 7-bit addr 0x36 to be confirmed via i2cdetect */
+-	camera@36 {
++	/* Front 8MP camera (OV08D10) */
++	camera@10 {
+ 		compatible = "ovti,ov08d10";
+-		reg = <0x36>;
++		reg = <0x10>;
+ 
+ 		clocks = <&cambistmclkcc CAM_BIST_MCLK_CC_MCLK4_CLK>;
+ 		assigned-clocks = <&cambistmclkcc CAM_BIST_MCLK_CC_MCLK4_CLK>;
+@@ -1260,10 +1260,10 @@ &cci1 {
+ };
+ 
+ &cci1_i2c0 {
+-	/* Rear wide 13MP camera (OV13B10); 7-bit addr 0x36 (or 0x10) to be confirmed via i2cdetect */
+-	camera@36 {
++	/* Rear wide 13MP camera (OV13B10) */
++	camera@10 {
+ 		compatible = "ovti,ov13b10";
+-		reg = <0x36>;
++		reg = <0x10>;
+ 
+ 		clocks = <&cambistmclkcc CAM_BIST_MCLK_CC_MCLK3_CLK>;
+ 		assigned-clocks = <&cambistmclkcc CAM_BIST_MCLK_CC_MCLK3_CLK>;
+@@ -1291,7 +1291,7 @@ ov13b10_ep: endpoint {
+ 		};
+ 	};
+ 
+-	/* Rear wide VCM actuator (CN3927V); 7-bit addr 0x0c to be confirmed via i2cdetect */
++	/* Rear wide VCM actuator (CN3927V) */
+ 	vcm_rear_wide: actuator@c {
+ 		compatible = "chipnext,cn3927";
+ 		reg = <0x0c>;
+diff --git a/arch/arm64/boot/dts/qcom/sm8735.dtsi b/arch/arm64/boot/dts/qcom/sm8735.dtsi
+index d61e036c5..5f4c5003c 100644
+--- a/arch/arm64/boot/dts/qcom/sm8735.dtsi
++++ b/arch/arm64/boot/dts/qcom/sm8735.dtsi
+@@ -2751,15 +2751,15 @@ cci0_default: cci0-default-state {
+ 				sda-pins {
+ 					pins = "gpio70";
+ 					function = "cci_i2c_sda0";
+-					drive-strength = <4>;
+-					bias-disable;
++					drive-strength = <2>;
++					bias-pull-up;
+ 				};
+ 
+ 				scl-pins {
+ 					pins = "gpio71";
+ 					function = "cci_i2c_scl0";
+-					drive-strength = <4>;
+-					bias-disable;
++					drive-strength = <2>;
++					bias-pull-up;
+ 				};
+ 			};
+ 
+@@ -2783,15 +2783,15 @@ cci1_default: cci1-default-state {
+ 				sda-pins {
+ 					pins = "gpio74";
+ 					function = "cci_i2c_sda2";
+-					drive-strength = <4>;
+-					bias-disable;
++					drive-strength = <2>;
++					bias-pull-up;
+ 				};
+ 
+ 				scl-pins {
+ 					pins = "gpio75";
+ 					function = "cci_i2c_scl2";
+-					drive-strength = <4>;
+-					bias-disable;
++					drive-strength = <2>;
++					bias-pull-up;
+ 				};
+ 			};
+ 
+diff --git a/drivers/media/i2c/ov08d10.c b/drivers/media/i2c/ov08d10.c
+index ea4219d4c..1a58289b8 100644
+--- a/drivers/media/i2c/ov08d10.c
++++ b/drivers/media/i2c/ov08d10.c
+@@ -961,6 +961,7 @@ static const struct v4l2_ctrl_ops ov08d10_ctrl_ops = {
+ 
+ static int ov08d10_init_controls(struct ov08d10 *ov08d10)
+ {
++	struct v4l2_fwnode_device_properties props;
+ 	struct v4l2_ctrl_handler *ctrl_hdlr;
+ 	u8 link_freq_size;
+ 	s64 exposure_max;
+@@ -972,7 +973,7 @@ static int ov08d10_init_controls(struct ov08d10 *ov08d10)
+ 	int ret;
+ 
+ 	ctrl_hdlr = &ov08d10->ctrl_handler;
+-	ret = v4l2_ctrl_handler_init(ctrl_hdlr, 8);
++	ret = v4l2_ctrl_handler_init(ctrl_hdlr, 10);
+ 	if (ret)
+ 		return ret;
+ 
+@@ -1046,6 +1047,15 @@ static int ov08d10_init_controls(struct ov08d10 *ov08d10)
+ 	if (ctrl_hdlr->error)
+ 		return ctrl_hdlr->error;
+ 
++	ret = v4l2_fwnode_device_parse(ov08d10->dev, &props);
++	if (ret)
++		return ret;
++
++	ret = v4l2_ctrl_new_fwnode_properties(ctrl_hdlr, &ov08d10_ctrl_ops,
++					      &props);
++	if (ret)
++		return ret;
++
+ 	ov08d10->sd.ctrl_handler = ctrl_hdlr;
+ 
+ 	return 0;
+-- 
+2.43.0
+

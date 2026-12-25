@@ -1,8 +1,8 @@
 From b8d26f2d16fe4d3c8e16277c12da55053ddcdd9f Mon Sep 17 00:00:00 2001
 From: yupei-dev <yupei-dev@localhost>
 Date: Mon, 21 Dec 2026 15:35:52 +0800
-Subject: [PATCH] arm64: qcom: SM8735 (yupei) Stage 4a - Adreno 825 GPU, GMU
- ARC fix, Iris VPU 3.3
+Subject: [PATCH 05/23] arm64: qcom: SM8735 (yupei) Stage 4a - Adreno 825 GPU,
+ GMU ARC fix, Iris VPU 3.3
 
 Enable Adreno 825 (gen8_6_0 / 0x44030000) GPU and Iris VPU 3.3 (2-pipe)
 video codec on Qualcomm SM8735P (Xiaomi Pad 8 / yupei):

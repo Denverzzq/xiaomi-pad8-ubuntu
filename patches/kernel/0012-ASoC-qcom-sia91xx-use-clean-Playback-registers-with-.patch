@@ -1,0 +1,230 @@
+From 884f59a061377eda669155815069e242a2558790 Mon Sep 17 00:00:00 2001
+From: yupei-dev <yupei-dev@localhost>
+Date: Tue, 22 Dec 2026 09:24:16 +0800
+Subject: [PATCH 12/23] ASoC: qcom/sia91xx: use clean Playback registers with
+ -12dB digital cap and fix landscape TDM channel map
+
+---
+ .../boot/dts/qcom/sm8735-xiaomi-yupei.dts     | 12 ++--
+ sound/soc/codecs/snd-soc-sia91xx.c            | 68 +++++++------------
+ sound/soc/qcom/sc8280xp.c                     | 23 ++++---
+ 3 files changed, 44 insertions(+), 59 deletions(-)
+
+diff --git a/arch/arm64/boot/dts/qcom/sm8735-xiaomi-yupei.dts b/arch/arm64/boot/dts/qcom/sm8735-xiaomi-yupei.dts
+index e88885945..d617502f1 100644
+--- a/arch/arm64/boot/dts/qcom/sm8735-xiaomi-yupei.dts
++++ b/arch/arm64/boot/dts/qcom/sm8735-xiaomi-yupei.dts
+@@ -506,7 +506,8 @@ speaker_top_left: speaker@6c {
+ 		pinctrl-0 = <&sia9187_lt_pins>;
+ 		pinctrl-names = "default";
+ 		firmware-name = "si-in/yupei/sipa.bin";
+-		sound-name-prefix = "Top Left";
++		/* Portrait LT (sipa.bin ch0, slot 2) -> Landscape Bottom Left */
++		sound-name-prefix = "Bottom Left";
+ 	};
+ 
+ 	speaker_top_right: speaker@6d {
+@@ -519,7 +520,8 @@ speaker_top_right: speaker@6d {
+ 		pinctrl-0 = <&sia9187_rt_pins>;
+ 		pinctrl-names = "default";
+ 		firmware-name = "si-in/yupei/sipa.bin";
+-		sound-name-prefix = "Top Right";
++		/* Portrait RT (sipa.bin ch1, slot 0) -> Landscape Top Left */
++		sound-name-prefix = "Top Left";
+ 	};
+ 
+ 	speaker_bottom_left: speaker@6e {
+@@ -532,7 +534,8 @@ speaker_bottom_left: speaker@6e {
+ 		pinctrl-0 = <&sia9187_lb_pins>;
+ 		pinctrl-names = "default";
+ 		firmware-name = "si-in/yupei/sipa.bin";
+-		sound-name-prefix = "Bottom Left";
++		/* Portrait LB (sipa.bin ch2, slot 3) -> Landscape Bottom Right */
++		sound-name-prefix = "Bottom Right";
+ 	};
+ 
+ 	speaker_bottom_right: speaker@6f {
+@@ -545,7 +548,8 @@ speaker_bottom_right: speaker@6f {
+ 		pinctrl-0 = <&sia9187_rb_pins>;
+ 		pinctrl-names = "default";
+ 		firmware-name = "si-in/yupei/sipa.bin";
+-		sound-name-prefix = "Bottom Right";
++		/* Portrait RB (sipa.bin ch3, slot 1) -> Landscape Top Right */
++		sound-name-prefix = "Top Right";
+ 	};
+ };
+ 
+diff --git a/sound/soc/codecs/snd-soc-sia91xx.c b/sound/soc/codecs/snd-soc-sia91xx.c
+index fd7050cc0..2d7e005b2 100644
+--- a/sound/soc/codecs/snd-soc-sia91xx.c
++++ b/sound/soc/codecs/snd-soc-sia91xx.c
+@@ -6,18 +6,18 @@
+  * boosted Class-D amplifiers on I2C15 (0x6c..0x6f) and PRIMARY_TDM_RX_0.
+  *
+  * Parses the vendor SIPA_PARAM_FW v1.0.5 binary ("sipa.bin") with CRC-32/ADCCP
+- * verification and enforces four hardware protection layers while running
+- * without closed-loop ADSP IV-sense speaker protection:
+- *   1. Conservative low-power envelope verified on real SIA9187 silicon:
+- *      - Reg 0x14 forced to 0x2bc8 (bit 11 Receiver low-power mode, -6.0 dB
+- *        relative to Playback 0x23c8).
+- *      - Reg 0x19 capped at 0x2448 (Receiver Boost PVDD ceiling vs 0x3e28),
+- *        with reg 0x18=0x1823 and reg 0x1c=0x8ac0.
+- *      - Reg 0x1b[7:0] hardware digital volume (0.0625 dB/step, 0x00=-15.94 dB
+- *        .. 0xff=0.00 dB; factory sipa.bin uses 0xcc=-3.19 dB) initialized to
+- *        0x40 (-11.94 dB), giving -14.75 dB total attenuation vs factory Playback.
+- *   2. Per-amplifier ALSA volume kcontrol ("<prefix> Amp Volume") hard-capped
+- *      in sc8280xp.c via snd_soc_limit_volume() (max 96 = -12.75 dB vs stock).
++ * verification and runs the undistorted factory Playback (scene 0) register
++ * baseline while enforcing hardware speaker protection without closed-loop
++ * ADSP IV-sense feedback:
++ *   1. Clean factory Playback (scene 0) analog/boost/limiter register baseline
++ *      (0x14=0x23c8, 0x18=0x1ab3, 0x19=0x3e28, 0x1a=0x6c00, 0x1c=0x8b40,
++ *      0x2e=0xc4bf) -- never mixing Receiver-mode boost/PVDD registers into
++ *      Playback, which causes hard clipping on the output stage.
++ *   2. Purely linear hardware digital volume attenuation via reg 0x1b[7:0]
++ *      (0.0625 dB/step, 0x00=-15.94 dB .. 0xff=0.00 dB; factory sipa.bin uses
++ *      0xcc=-3.19 dB), initialized to 0x00 (-12.75 dB below factory Playback)
++ *      and hard-capped in sc8280xp.c via snd_soc_limit_volume() at 12 (0x0c =
++ *      -12.00 dB below factory Playback, <= 6.3% electrical power).
+  *   3. Silent probe(); deferred start after TDM BCLK settles; mandatory
+  *      soft-mute shutdown in mute_stream() while TDM BCLK is still active.
+  *   4. Rising-edge fault IRQ handler (OTPI/OCPI/UVPI/TDMERR) that immediately
+@@ -77,25 +77,18 @@
+ /* Soft-mute shutdown value for reg 0x13 (matches sipa.bin shutdown sequence) */
+ #define SIA9187_SYS_CTRL_SHUTDOWN	0x0301
+ 
+-/* Conservative safe limits while running without ADSP IV-sense protection */
+-#define SIA9187_SAFE_MODE_CTRL		0x2bc8	/* Receiver mode (-6.0 dB vs 0x23c8) */
+-#define SIA9187_SAFE_BOOST_CTRL		0x1823	/* Conservative Receiver boost stage */
+-#define SIA9187_SAFE_PVDD_HIGH_MAX	0x24	/* Cap reg 0x19[15:8] at Receiver ceiling */
+-#define SIA9187_SAFE_PVDD_LOW		0x48	/* Receiver boost mode low byte */
+-#define SIA9187_SAFE_PROT_CTRL		0x8ac0	/* Receiver protection threshold */
+-
+ /*
+  * Hardware digital volume register 0x1b[7:0]:
+  * Verified on SIA9187 silicon at 0.0625 dB/step (0x00 = -15.94 dB .. 0xff = 0 dB).
+- * Combined with reg 0x14=0x2bc8 (-6.0 dB vs Playback 0x23c8):
+- *   - Default 64 (0x40): -11.94 dB - 6.0 dB vs factory (-3.19 dB) = -14.75 dB.
+- *   - Hard cap in sc8280xp.c (96 = 0x60): -12.75 dB vs factory Playback.
++ * Running on clean factory Playback (scene 0) registers (factory 0x1b=0x83cc = -3.19 dB):
++ *   - Default 0 (0x00): -15.94 dB -> -12.75 dB below factory Playback (~5.3% power).
++ *   - Hard cap in sc8280xp.c (12 = 0x0c): -15.19 dB -> -12.00 dB below factory Playback (~6.3% power).
+  */
+ #define SIA91XX_DIG_VOL_HI_MASK		0xff00
+ #define SIA91XX_DIG_VOL_LO_MASK		0x00ff
+ #define SIA91XX_DIG_VOL_HI_DEFAULT	0x8300
+ #define SIA91XX_VOLUME_MAX		255
+-#define SIA91XX_VOLUME_DEFAULT		64
++#define SIA91XX_VOLUME_DEFAULT		0
+ 
+ #define SIA91XX_START_DELAY_MS		5
+ 
+@@ -245,7 +238,6 @@ struct sia91xx_priv {
+ 	unsigned int fault_count;
+ 	u16 last_int_reg;
+ 	unsigned int volume;
+-	u8 pvdd_cap;
+ };
+ 
+ static const struct regmap_config sia91xx_regmap_config = {
+@@ -444,28 +436,15 @@ static u16 sia91xx_dig_vol_reg_val(const struct sia91xx_priv *priv)
+ }
+ 
+ /*
+- * Apply mandatory hardware safety overrides to sipa.bin register values so the
+- * SIA9187 never runs at full 10.5V boost / full speaker power while ADSP
+- * IV-sense protection is absent.
++ * Keep the clean factory Playback (scene 0) boost/limiter registers intact to
++ * avoid output-stage clipping, and enforce speaker safety strictly through the
++ * linear hardware digital volume register 0x1b[7:0] (capped at -12 dB vs stock).
+  */
+ static u16 sia91xx_apply_safety_clamp(struct sia91xx_priv *priv, u8 addr, u16 val)
+ {
+-	switch (addr) {
+-	case SIA91XX_REG_MODE_CTRL: /* 0x14: Receiver low-power mode (-6 dB) */
+-		return SIA9187_SAFE_MODE_CTRL;
+-	case SIA91XX_REG_BOOST_CTRL: /* 0x18: Receiver boost stage */
+-		return SIA9187_SAFE_BOOST_CTRL;
+-	case SIA91XX_REG_PVDD_CTRL: { /* 0x19: Capped Boost PVDD ceiling */
+-		u8 hi = min_t(u8, (val >> 8) & 0xff, priv->pvdd_cap);
+-		return ((u16)hi << 8) | SIA9187_SAFE_PVDD_LOW;
+-	}
+-	case SIA91XX_REG_DIG_VOL: /* 0x1b[7:0]: Hardware digital volume (0.0625 dB/step) */
++	if (addr == SIA91XX_REG_DIG_VOL)
+ 		return sia91xx_dig_vol_reg_val(priv);
+-	case SIA91XX_REG_PROT_CTRL: /* 0x1c: Receiver protection threshold */
+-		return SIA9187_SAFE_PROT_CTRL;
+-	default:
+-		return val;
+-	}
++	return val;
+ }
+ 
+ static int sia91xx_exec_proc_list(struct sia91xx_priv *priv,
+@@ -909,10 +888,10 @@ static ssize_t status_show(struct device *dev, struct device_attribute *attr,
+ 	mutex_unlock(&priv->lock);
+ 
+ 	return sysfs_emit(buf,
+-		"ch=%u id=0x%04x playing=%d switch=%d vol=%u pvdd_cap=0x%02x faults=%u latched=%d last_int=0x%04x "
++		"ch=%u id=0x%04x playing=%d switch=%d vol=%u faults=%u latched=%d last_int=0x%04x "
+ 		"r01=0x%04x r02=0x%04x r08=0x%04x r0a=0x%04x r11=0x%04x r13=0x%04x r14=0x%04x r15=0x%04x r18=0x%04x r19=0x%04x r1b=0x%04x r1c=0x%04x\n",
+ 		priv->channel, priv->chip_id, priv->playing, priv->amp_switch,
+-		priv->volume, priv->pvdd_cap, priv->fault_count,
++		priv->volume, priv->fault_count,
+ 		priv->fault_latched, priv->last_int_reg,
+ 		r01, r02, r08, r0a, r11, r13, r14, r15, r18, r19, r1b, r1c);
+ }
+@@ -940,7 +919,6 @@ static int sia91xx_i2c_probe(struct i2c_client *i2c)
+ 	INIT_DELAYED_WORK(&priv->start_work, sia91xx_start_work);
+ 	priv->amp_switch = true;
+ 	priv->volume = SIA91XX_VOLUME_DEFAULT;
+-	priv->pvdd_cap = SIA9187_SAFE_PVDD_HIGH_MAX;
+ 	priv->dig_vol_hi = SIA91XX_DIG_VOL_HI_DEFAULT;
+ 
+ 	ret = device_property_read_u32(dev, "si,channel-num", &priv->channel);
+diff --git a/sound/soc/qcom/sc8280xp.c b/sound/soc/qcom/sc8280xp.c
+index d59cc7c91..6f40fb226 100644
+--- a/sound/soc/qcom/sc8280xp.c
++++ b/sound/soc/qcom/sc8280xp.c
+@@ -531,17 +531,20 @@ static const char * const xiaomi_piano_speaker_volume_controls[] = {
+ 
+ /*
+  * Xiaomi Pad 8 (yupei) attaches four SI-IN SIA9187 amplifiers to
+- * PRIMARY_TDM_RX_0 (4 x 32-bit slots @ 48 kHz). Per stock sipa.bin reg 0x15:
+- *   slot 0 (0x0808) = ch1 (0x6d, Top Right)
+- *   slot 1 (0x0909) = ch3 (0x6f, Bottom Right)
+- *   slot 2 (0x0a0a) = ch0 (0x6c, Top Left)
+- *   slot 3 (0x0b0b) = ch2 (0x6e, Bottom Left)
++ * PRIMARY_TDM_RX_0 (4 x 32-bit slots @ 48 kHz). Stock DTBO names LT/RT/LB/RB
++ * are in native portrait orientation (90 deg CW from landscape with front
++ * camera on top). Stock sipa.bin reg 0x15 already assigns TDM slots 0..3 in
++ * exact landscape [FL, FR, LS, RS] order:
++ *   slot 0 (0x0808) = ch1 (0x6d, portrait RT -> landscape Top Left, FL)
++ *   slot 1 (0x0909) = ch3 (0x6f, portrait RB -> landscape Top Right, FR)
++ *   slot 2 (0x0a0a) = ch0 (0x6c, portrait LT -> landscape Bottom Left, LS)
++ *   slot 3 (0x0b0b) = ch2 (0x6e, portrait LB -> landscape Bottom Right, RS)
+  */
+ static const unsigned int xiaomi_yupei_speaker_channels_mapping[] = {
+-	PCM_CHANNEL_FR,		/* slot 0: top right */
+-	PCM_CHANNEL_RS,		/* slot 1: bottom right */
+-	PCM_CHANNEL_FL,		/* slot 2: top left */
+-	PCM_CHANNEL_LS,		/* slot 3: bottom left */
++	PCM_CHANNEL_FL,		/* slot 0: landscape top left (0x6d) */
++	PCM_CHANNEL_FR,		/* slot 1: landscape top right (0x6f) */
++	PCM_CHANNEL_LS,		/* slot 2: landscape bottom left (0x6c) */
++	PCM_CHANNEL_RS,		/* slot 3: landscape bottom right (0x6e) */
+ };
+ 
+ static int xiaomi_yupei_snd_prepare(struct snd_pcm_substream *substream)
+@@ -855,7 +858,7 @@ static const struct qcom_snd_soc_common xiaomi_yupei_priv_data = {
+ 	.tdm_channels = 4,
+ 	.tdm_format = SNDRV_PCM_FORMAT_S32_LE,
+ 	.speaker_volume_controls = xiaomi_yupei_speaker_volume_controls,
+-	.speaker_volume_max = 96,
++	.speaker_volume_max = 12,
+ 	.snd_prepare = xiaomi_yupei_snd_prepare,
+ };
+ 
+-- 
+2.43.0
+

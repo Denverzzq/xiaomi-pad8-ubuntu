@@ -1,7 +1,7 @@
 From 2e1606a92ae6b51f33254bcfc4cb091e87821594 Mon Sep 17 00:00:00 2001
 From: yupei-dev <yupei-dev@localhost>
 Date: Sun, 20 Dec 2026 19:54:16 +0800
-Subject: [PATCH] arm64: qcom: initial SM8735 (yupei) Stage 1 bring-up
+Subject: [PATCH 01/23] arm64: qcom: initial SM8735 (yupei) Stage 1 bring-up
  (GCC/TCSRCC/TLMM/RPMh/USB2/simpledrm)
 
 ---

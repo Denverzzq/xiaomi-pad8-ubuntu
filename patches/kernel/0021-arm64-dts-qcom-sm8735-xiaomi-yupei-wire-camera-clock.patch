@@ -1,0 +1,521 @@
+From b7f55c7efda6cbb6cc93ff661683c17627a128fa Mon Sep 17 00:00:00 2001
+From: yupei-dev <yupei-dev@localhost>
+Date: Fri, 25 Dec 2026 21:01:12 +0800
+Subject: [PATCH 21/23] arm64: dts: qcom: sm8735-xiaomi-yupei: wire camera
+ clocks, CCI, and sensors
+
+Stage 6C-1 Phase 1 camera bringup for Xiaomi Pad 8 (yupei / SM8735P):
+
+- drivers/media/i2c/ov13b10.c: add OF match table (ovti,ov13b10) and
+  power-off cleanup on remove for Device Tree probing.
+- drivers/regulator/qcom-rpmh-regulator.c: add missing bob1 (bobb1) entry
+  to pmxr2230_vreg_data matching stock TunaP base DTB.
+- sm8735.dtsi: add cambistmclkcc, camcc, cci0 (0xac7b000, SPI 426),
+  cci1 (0xac7c000, SPI 427), and MCLK3/MCLK4/CCI0/CCI1 TLMM pinctrls.
+- sm8735-xiaomi-yupei.dts: add camera PMIC rails (L14B, L20B, BOB, L1G,
+  L3D) and GPIO AVDD LDOs (GPIO99 rear wide, GPIO97 front), enable
+  cambistmclkcc/camcc/cci0/cci1, and wire OV08D10 (front, CCI0 I2C0),
+  OV13B10 (rear wide, CCI1 I2C0), and CN3927V VCM (CCI1 I2C0).
+---
+ .../boot/dts/qcom/sm8735-xiaomi-yupei.dts     | 150 +++++++++++++
+ arch/arm64/boot/dts/qcom/sm8735.dtsi          | 206 ++++++++++++++++++
+ drivers/media/i2c/ov13b10.c                   |  13 +-
+ drivers/regulator/qcom-rpmh-regulator.c       |   1 +
+ 4 files changed, 369 insertions(+), 1 deletion(-)
+
+diff --git a/arch/arm64/boot/dts/qcom/sm8735-xiaomi-yupei.dts b/arch/arm64/boot/dts/qcom/sm8735-xiaomi-yupei.dts
+index f61f73d70..0aa2b5efa 100644
+--- a/arch/arm64/boot/dts/qcom/sm8735-xiaomi-yupei.dts
++++ b/arch/arm64/boot/dts/qcom/sm8735-xiaomi-yupei.dts
+@@ -231,6 +231,28 @@ splash_mem: splash_region@fc800000 {
+ 			no-map;
+ 		};
+ 	};
++
++	vreg_cam_wide_avdd: regulator-cam-wide-avdd {
++		compatible = "regulator-fixed";
++		regulator-name = "yupei_camera_wide_avdd_ldo";
++		regulator-min-microvolt = <2800000>;
++		regulator-max-microvolt = <2800000>;
++		startup-delay-us = <100>;
++		gpio = <&tlmm 99 GPIO_ACTIVE_HIGH>;
++		enable-active-high;
++		vin-supply = <&vreg_bob>;
++	};
++
++	vreg_cam_front_avdd: regulator-cam-front-avdd {
++		compatible = "regulator-fixed";
++		regulator-name = "yupei_camera_front_avdd_ldo";
++		regulator-min-microvolt = <2800000>;
++		regulator-max-microvolt = <2800000>;
++		startup-delay-us = <100>;
++		gpio = <&tlmm 97 GPIO_ACTIVE_HIGH>;
++		enable-active-high;
++		vin-supply = <&vreg_bob>;
++	};
+ };
+ 
+ &apps_rsc {
+@@ -312,6 +334,13 @@ vreg_l12b_2p5: ldo12 {
+ 			regulator-initial-mode = <RPMH_REGULATOR_MODE_HPM>;
+ 		};
+ 
++		vreg_l14b_2p8: ldo14 {
++			regulator-name = "vreg_l14b_2p8";
++			regulator-min-microvolt = <2800000>;
++			regulator-max-microvolt = <2800000>;
++			regulator-initial-mode = <RPMH_REGULATOR_MODE_HPM>;
++		};
++
+ 		vreg_l17b_3p0: ldo17 {
+ 			regulator-name = "vreg_l17b_3p0";
+ 			regulator-min-microvolt = <3000000>;
+@@ -319,6 +348,13 @@ vreg_l17b_3p0: ldo17 {
+ 			regulator-initial-mode = <RPMH_REGULATOR_MODE_HPM>;
+ 		};
+ 
++		vreg_l20b_1p8: ldo20 {
++			regulator-name = "vreg_l20b_1p8";
++			regulator-min-microvolt = <1800000>;
++			regulator-max-microvolt = <1800000>;
++			regulator-initial-mode = <RPMH_REGULATOR_MODE_HPM>;
++		};
++
+ 		vreg_l22b_3p2: ldo22 {
+ 			regulator-name = "vreg_l22b_3p2";
+ 			regulator-min-microvolt = <3200000>;
+@@ -332,6 +368,13 @@ vreg_l23b_1p8: ldo23 {
+ 			regulator-max-microvolt = <1800000>;
+ 			regulator-initial-mode = <RPMH_REGULATOR_MODE_HPM>;
+ 		};
++
++		vreg_bob: bob1 {
++			regulator-name = "vreg_bob";
++			regulator-min-microvolt = <3008000>;
++			regulator-max-microvolt = <3960000>;
++			regulator-initial-mode = <RPMH_REGULATOR_MODE_AUTO>;
++		};
+ 	};
+ 
+ 	regulators-1 {
+@@ -364,6 +407,13 @@ vreg_s1g_2p2: smps1 {
+ 			regulator-initial-mode = <RPMH_REGULATOR_MODE_HPM>;
+ 		};
+ 
++		vreg_l1g_1p2: ldo1 {
++			regulator-name = "vreg_l1g_1p2";
++			regulator-min-microvolt = <1200000>;
++			regulator-max-microvolt = <1200000>;
++			regulator-initial-mode = <RPMH_REGULATOR_MODE_HPM>;
++		};
++
+ 		vreg_l2g_1p2: ldo2 {
+ 			regulator-name = "vreg_l2g_1p2";
+ 			regulator-min-microvolt = <1200000>;
+@@ -379,6 +429,18 @@ vreg_l3g_1p8: ldo3 {
+ 			regulator-initial-mode = <RPMH_REGULATOR_MODE_HPM>;
+ 		};
+ 	};
++
++	regulators-3 {
++		compatible = "qcom,pm8550vs-rpmh-regulators";
++		qcom,pmic-id = "d";
++
++		vreg_l3d_1p2: ldo3 {
++			regulator-name = "vreg_l3d_1p2";
++			regulator-min-microvolt = <1200000>;
++			regulator-max-microvolt = <1200000>;
++			regulator-initial-mode = <RPMH_REGULATOR_MODE_HPM>;
++		};
++	};
+ };
+ 
+ &spmi_bus {
+@@ -1125,3 +1187,91 @@ ir_spi10_mosi_idle: ir-spi10-mosi-idle-state {
+ 		output-low;
+ 	};
+ };
++
++&cambistmclkcc {
++	status = "okay";
++};
++
++&camcc {
++	status = "okay";
++};
++
++&cci0 {
++	status = "okay";
++};
++
++&cci0_i2c0 {
++	/* Front 8MP camera (OV08D10); 7-bit addr 0x36 to be confirmed via i2cdetect */
++	camera@36 {
++		compatible = "ovti,ov08d10";
++		reg = <0x36>;
++
++		clocks = <&cambistmclkcc CAM_BIST_MCLK_CC_MCLK4_CLK>;
++		assigned-clocks = <&cambistmclkcc CAM_BIST_MCLK_CC_MCLK4_CLK>;
++		assigned-clock-rates = <19200000>;
++
++		reset-gpios = <&tlmm 123 GPIO_ACTIVE_LOW>;
++		pinctrl-0 = <&cam_mclk4_default>;
++		pinctrl-1 = <&cam_mclk4_sleep>;
++		pinctrl-names = "default", "sleep";
++
++		avdd-supply = <&vreg_cam_front_avdd>;
++		dovdd-supply = <&vreg_l20b_1p8>;
++		dvdd-supply = <&vreg_l1g_1p2>;
++
++		orientation = <0>;
++		rotation = <90>;
++
++		port {
++			ov08d10_ep: endpoint {
++				data-lanes = <1 2>;
++				link-frequencies = /bits/ 64 <720000000 360000000>;
++			};
++		};
++	};
++};
++
++&cci1 {
++	status = "okay";
++};
++
++&cci1_i2c0 {
++	/* Rear wide 13MP camera (OV13B10); 7-bit addr 0x36 (or 0x10) to be confirmed via i2cdetect */
++	camera@36 {
++		compatible = "ovti,ov13b10";
++		reg = <0x36>;
++
++		clocks = <&cambistmclkcc CAM_BIST_MCLK_CC_MCLK3_CLK>;
++		assigned-clocks = <&cambistmclkcc CAM_BIST_MCLK_CC_MCLK3_CLK>;
++		assigned-clock-rates = <19200000>;
++
++		reset-gpios = <&tlmm 184 GPIO_ACTIVE_LOW>;
++		pinctrl-0 = <&cam_mclk3_default>;
++		pinctrl-1 = <&cam_mclk3_sleep>;
++		pinctrl-names = "default", "sleep";
++
++		avdd-supply = <&vreg_cam_wide_avdd>;
++		dovdd-supply = <&vreg_l20b_1p8>;
++		dvdd-supply = <&vreg_l3d_1p2>;
++
++		lens-focus = <&vcm_rear_wide>;
++		orientation = <1>;
++		rotation = <90>;
++
++		port {
++			ov13b10_ep: endpoint {
++				data-lanes = <1 2 3 4>;
++				link-frequencies = /bits/ 64 <560000000>;
++			};
++		};
++	};
++
++	/* Rear wide VCM actuator (CN3927V); 7-bit addr 0x0c to be confirmed via i2cdetect */
++	vcm_rear_wide: actuator@c {
++		compatible = "chipnext,cn3927";
++		reg = <0x0c>;
++
++		vio-supply = <&vreg_l20b_1p8>;
++		vaf-supply = <&vreg_l14b_2p8>;
++	};
++};
+diff --git a/arch/arm64/boot/dts/qcom/sm8735.dtsi b/arch/arm64/boot/dts/qcom/sm8735.dtsi
+index 7ba4f0837..7cf606e45 100644
+--- a/arch/arm64/boot/dts/qcom/sm8735.dtsi
++++ b/arch/arm64/boot/dts/qcom/sm8735.dtsi
+@@ -8,6 +8,8 @@
+ #include <dt-bindings/clock/qcom,rpmh.h>
+ #include <dt-bindings/clock/qcom,dsi-phy-28nm.h>
+ #include <dt-bindings/clock/qcom,kaanapali-gxclkctl.h>
++#include <dt-bindings/clock/qcom,sm8735-cambistmclkcc.h>
++#include <dt-bindings/clock/qcom,sm8735-camcc.h>
+ #include <dt-bindings/clock/qcom,sm8735-dispcc.h>
+ #include <dt-bindings/clock/qcom,sm8735-gcc.h>
+ #include <dt-bindings/clock/qcom,sm8735-gpucc.h>
+@@ -1084,6 +1086,24 @@ aggre2_noc: interconnect@1700000 {
+ 			#interconnect-cells = <2>;
+ 		};
+ 
++		cambistmclkcc: clock-controller@1760000 {
++			compatible = "qcom,sm8735-cambistmclkcc";
++			reg = <0x0 0x01760000 0x0 0x6000>;
++
++			clocks = <&bi_tcxo_div2>,
++				 <&sleep_clk>;
++
++			power-domains = <&rpmhpd RPMHPD_MMCX>,
++					<&rpmhpd RPMHPD_MX>,
++					<&camcc CAM_CC_TITAN_TOP_GDSC>;
++			required-opps = <&rpmhpd_opp_low_svs>,
++					<&rpmhpd_opp_low_svs>,
++					<0>;
++
++			#clock-cells = <1>;
++			status = "disabled";
++		};
++
+ 		mmss_noc: interconnect@1780000 {
+ 			compatible = "qcom,sm8735-mmss-noc";
+ 			reg = <0x0 0x01780000 0x0 0x7d800>;
+@@ -1954,6 +1974,100 @@ videocc: clock-controller@aaf0000 {
+ 			#power-domain-cells = <1>;
+ 		};
+ 
++		cci0: cci@ac7b000 {
++			compatible = "qcom,sm8735-cci", "qcom,msm8996-cci";
++			reg = <0x0 0x0ac7b000 0x0 0x1000>;
++			interrupts = <GIC_SPI 426 IRQ_TYPE_EDGE_RISING>;
++			power-domains = <&camcc CAM_CC_TITAN_TOP_GDSC>;
++
++			clocks = <&camcc CAM_CC_CAMNOC_NRT_AXI_CLK>,
++				 <&camcc CAM_CC_CAM_TOP_AHB_CLK>,
++				 <&camcc CAM_CC_CCI_0_CLK>;
++			clock-names = "camnoc_axi",
++				      "cpas_ahb",
++				      "cci";
++			assigned-clocks = <&camcc CAM_CC_CCI_0_CLK>;
++			assigned-clock-rates = <37500000>;
++
++			pinctrl-0 = <&cci0_default>;
++			pinctrl-1 = <&cci0_sleep>;
++			pinctrl-names = "default", "sleep";
++
++			#address-cells = <1>;
++			#size-cells = <0>;
++			status = "disabled";
++
++			cci0_i2c0: i2c-bus@0 {
++				reg = <0>;
++				clock-frequency = <400000>;
++				#address-cells = <1>;
++				#size-cells = <0>;
++			};
++
++			cci0_i2c1: i2c-bus@1 {
++				reg = <1>;
++				clock-frequency = <400000>;
++				#address-cells = <1>;
++				#size-cells = <0>;
++			};
++		};
++
++		cci1: cci@ac7c000 {
++			compatible = "qcom,sm8735-cci", "qcom,msm8996-cci";
++			reg = <0x0 0x0ac7c000 0x0 0x1000>;
++			interrupts = <GIC_SPI 427 IRQ_TYPE_EDGE_RISING>;
++			power-domains = <&camcc CAM_CC_TITAN_TOP_GDSC>;
++
++			clocks = <&camcc CAM_CC_CAMNOC_NRT_AXI_CLK>,
++				 <&camcc CAM_CC_CAM_TOP_AHB_CLK>,
++				 <&camcc CAM_CC_CCI_1_CLK>;
++			clock-names = "camnoc_axi",
++				      "cpas_ahb",
++				      "cci";
++			assigned-clocks = <&camcc CAM_CC_CCI_1_CLK>;
++			assigned-clock-rates = <37500000>;
++
++			pinctrl-0 = <&cci1_default>;
++			pinctrl-1 = <&cci1_sleep>;
++			pinctrl-names = "default", "sleep";
++
++			#address-cells = <1>;
++			#size-cells = <0>;
++			status = "disabled";
++
++			cci1_i2c0: i2c-bus@0 {
++				reg = <0>;
++				clock-frequency = <400000>;
++				#address-cells = <1>;
++				#size-cells = <0>;
++			};
++
++			cci1_i2c1: i2c-bus@1 {
++				reg = <1>;
++				clock-frequency = <400000>;
++				#address-cells = <1>;
++				#size-cells = <0>;
++			};
++		};
++
++		camcc: clock-controller@ade0000 {
++			compatible = "qcom,sm8735-camcc";
++			reg = <0x0 0x0ade0000 0x0 0x20000>;
++
++			clocks = <&bi_tcxo_div2>,
++				 <&sleep_clk>;
++
++			power-domains = <&rpmhpd RPMHPD_MMCX>,
++					<&rpmhpd RPMHPD_MXC>;
++			required-opps = <&rpmhpd_opp_low_svs>,
++					<&rpmhpd_opp_low_svs>;
++
++			#clock-cells = <1>;
++			#reset-cells = <1>;
++			#power-domain-cells = <1>;
++			status = "disabled";
++		};
++
+ 		mdss: display-subsystem@ae00000 {
+ 			compatible = "qcom,sm8735-mdss";
+ 			reg = <0x0 0x0ae00000 0x0 0x1000>;
+@@ -2380,6 +2494,98 @@ tlmm: pinctrl@f000000 {
+ 			gpio-ranges = <&tlmm 0 0 192>;
+ 			wakeup-parent = <&pdc>;
+ 
++			cam_mclk3_default: cam-mclk3-default-state {
++				pins = "gpio67";
++				function = "cam_mclk";
++				drive-strength = <4>;
++				bias-disable;
++			};
++
++			cam_mclk3_sleep: cam-mclk3-sleep-state {
++				pins = "gpio67";
++				function = "cam_mclk";
++				drive-strength = <2>;
++				bias-pull-down;
++			};
++
++			cam_mclk4_default: cam-mclk4-default-state {
++				pins = "gpio68";
++				function = "cam_asc_mclk4";
++				drive-strength = <2>;
++				bias-disable;
++			};
++
++			cam_mclk4_sleep: cam-mclk4-sleep-state {
++				pins = "gpio68";
++				function = "cam_asc_mclk4";
++				drive-strength = <2>;
++				bias-pull-down;
++			};
++
++			cci0_default: cci0-default-state {
++				sda-pins {
++					pins = "gpio70";
++					function = "cci_i2c_sda0";
++					drive-strength = <4>;
++					bias-disable;
++				};
++
++				scl-pins {
++					pins = "gpio71";
++					function = "cci_i2c_scl0";
++					drive-strength = <4>;
++					bias-disable;
++				};
++			};
++
++			cci0_sleep: cci0-sleep-state {
++				sda-pins {
++					pins = "gpio70";
++					function = "cci_i2c_sda0";
++					drive-strength = <4>;
++					bias-disable;
++				};
++
++				scl-pins {
++					pins = "gpio71";
++					function = "cci_i2c_scl0";
++					drive-strength = <4>;
++					bias-disable;
++				};
++			};
++
++			cci1_default: cci1-default-state {
++				sda-pins {
++					pins = "gpio74";
++					function = "cci_i2c_sda2";
++					drive-strength = <4>;
++					bias-disable;
++				};
++
++				scl-pins {
++					pins = "gpio75";
++					function = "cci_i2c_scl2";
++					drive-strength = <4>;
++					bias-disable;
++				};
++			};
++
++			cci1_sleep: cci1-sleep-state {
++				sda-pins {
++					pins = "gpio74";
++					function = "cci_i2c_sda2";
++					drive-strength = <4>;
++					bias-disable;
++				};
++
++				scl-pins {
++					pins = "gpio75";
++					function = "cci_i2c_scl2";
++					drive-strength = <4>;
++					bias-disable;
++				};
++			};
++
+ 			qup_i2c2_data_clk: qup-i2c2-state {
+ 				sda-pins {
+ 					pins = "gpio8";
+diff --git a/drivers/media/i2c/ov13b10.c b/drivers/media/i2c/ov13b10.c
+index f639a70f6..a0f9c9c28 100644
+--- a/drivers/media/i2c/ov13b10.c
++++ b/drivers/media/i2c/ov13b10.c
+@@ -6,6 +6,7 @@
+ #include <linux/delay.h>
+ #include <linux/gpio/consumer.h>
+ #include <linux/i2c.h>
++#include <linux/mod_devicetable.h>
+ #include <linux/module.h>
+ #include <linux/pm_runtime.h>
+ #include <linux/regulator/consumer.h>
+@@ -1689,7 +1690,10 @@ static void ov13b10_remove(struct i2c_client *client)
+ 	ov13b10_free_controls(ov13b);
+ 
+ 	pm_runtime_disable(ov13b->dev);
+-	pm_runtime_set_suspended(ov13b->dev);
++	if (!pm_runtime_status_suspended(ov13b->dev)) {
++		ov13b10_power_off(ov13b->dev);
++		pm_runtime_set_suspended(ov13b->dev);
++	}
+ }
+ 
+ static DEFINE_RUNTIME_DEV_PM_OPS(ov13b10_pm_ops, ov13b10_suspend,
+@@ -1706,11 +1710,18 @@ static const struct acpi_device_id ov13b10_acpi_ids[] = {
+ MODULE_DEVICE_TABLE(acpi, ov13b10_acpi_ids);
+ #endif
+ 
++static const struct of_device_id ov13b10_of_match[] = {
++	{ .compatible = "ovti,ov13b10" },
++	{ /* sentinel */ }
++};
++MODULE_DEVICE_TABLE(of, ov13b10_of_match);
++
+ static struct i2c_driver ov13b10_i2c_driver = {
+ 	.driver = {
+ 		.name = "ov13b10",
+ 		.pm = pm_ptr(&ov13b10_pm_ops),
+ 		.acpi_match_table = ACPI_PTR(ov13b10_acpi_ids),
++		.of_match_table = ov13b10_of_match,
+ 	},
+ 	.probe = ov13b10_probe,
+ 	.remove = ov13b10_remove,
+diff --git a/drivers/regulator/qcom-rpmh-regulator.c b/drivers/regulator/qcom-rpmh-regulator.c
+index 32b23444f..fdbfbd1bc 100644
+--- a/drivers/regulator/qcom-rpmh-regulator.c
++++ b/drivers/regulator/qcom-rpmh-regulator.c
+@@ -1453,6 +1453,7 @@ static const struct rpmh_vreg_init_data pmxr2230_vreg_data[] = {
+ 	RPMH_VREG("ldo21",  LDO,  21, &pmic5_pldo,       "vdd-l21"),
+ 	RPMH_VREG("ldo22",  LDO,  22, &pmic5_pldo,       "vdd-l22"),
+ 	RPMH_VREG("ldo23",  LDO,  23, &pmic5_pldo,       "vdd-l23"),
++	RPMH_VREG("bob1",   BOB,  1,  &pmic5_bob,        "vdd-bob1"),
+ 	{}
+ };
+ 
+-- 
+2.43.0
+

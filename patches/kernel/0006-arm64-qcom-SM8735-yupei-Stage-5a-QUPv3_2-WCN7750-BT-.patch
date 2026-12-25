@@ -1,8 +1,8 @@
 From cc596a6a8c4999d7f9b38ac0dbff1a58b5bf223c Mon Sep 17 00:00:00 2001
 From: yupei-dev <yupei-dev@localhost>
 Date: Mon, 21 Dec 2026 19:26:16 +0800
-Subject: [PATCH] arm64: qcom: SM8735 (yupei) Stage 5a - QUPv3_2, WCN7750-BT,
- WPSS remoteproc
+Subject: [PATCH 06/23] arm64: qcom: SM8735 (yupei) Stage 5a - QUPv3_2,
+ WCN7750-BT, WPSS remoteproc
 
 Enable shared QUPv3 Wrapper 2 infrastructure, integrated WCN7750 (Orne)
 Bluetooth HCI UART, and WPSS PAS remoteproc on Qualcomm SM8735P

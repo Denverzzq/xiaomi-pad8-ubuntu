@@ -1,6 +1,6 @@
 MIT License
 
-Copyright (c) 2026 Richard Denver
+Copyright (c) 2026 Xiaomi Pad 8 (yupei) Mainline Linux Contributors
 
 Permission is hereby granted, free of charge, to any person obtaining a copy
 of this software and associated documentation files (the "Software"), to deal
@@ -19,3 +19,23 @@ AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
 LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
+
+===============================================================================
+Component License Notice
+===============================================================================
+
+Unless otherwise stated in individual file headers (SPDX-License-Identifier):
+
+- Scripts, build tools, userspace helpers, configurations, and documentation
+  in this repository are licensed under the MIT License (above).
+- `patches/kernel/` contains Linux kernel patches and device trees licensed
+  under GPL-2.0-only (or dual GPL-2.0 / MIT / BSD-3-Clause as noted in each
+  patch's SPDX header).
+- `patches/mesa/` contains Mesa freedreno/Turnip patches licensed under the
+  MIT License (matching upstream Mesa).
+- `patches/skyward/` contains patches and device configuration for Skyward
+  Recovery, licensed under the GNU Affero General Public License v3.0
+  (AGPL-3.0-only), following upstream Skyward.
+- `audio/` ALSA UCM2 and AudioReach topology definitions are licensed under
+  BSD-3-Clause (matching upstream alsa-ucm-conf / audioreach-topology).
+- `tools/prepare-boot-dtb-yupei.py` is licensed under GPL-2.0-only.

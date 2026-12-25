@@ -1,8 +1,8 @@
 From e11cd4705216ffec636ba96e4291e9ef52a116b0 Mon Sep 17 00:00:00 2001
 From: yupei-dev <yupei-dev@localhost>
 Date: Sun, 20 Dec 2026 23:05:10 +0800
-Subject: [PATCH] arm64: qcom: SM8735 (yupei) Stage 3a - dispcc-sm8735, DPU
- 12.3, 4nm dual-DSI DSC display
+Subject: [PATCH 03/23] arm64: qcom: SM8735 (yupei) Stage 3a - dispcc-sm8735,
+ DPU 12.3, 4nm dual-DSI DSC display
 
 Add SM8735P (yupei) native dual-DSI DSC display support:
 - dispcc-sm8735 clock controller and bindings

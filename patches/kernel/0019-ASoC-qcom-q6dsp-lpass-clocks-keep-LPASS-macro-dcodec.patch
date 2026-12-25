@@ -1,0 +1,54 @@
+From 39a38344e8b87f61c094f37935b4d9b81b34cdf2 Mon Sep 17 00:00:00 2001
+From: yupei-dev <yupei-dev@localhost>
+Date: Fri, 25 Dec 2026 20:36:03 +0800
+Subject: [PATCH 19/23] ASoC: qcom: q6dsp-lpass-clocks: keep LPASS macro/dcodec
+ HW votes critical on SM8735
+
+On Xiaomi Pad 8 (yupei / SM8735P), releasing LPASS_HW_MACRO_VOTE and
+LPASS_HW_DCODEC_VOTE after the last AudioReach stream closes (or when
+lpass-va-macro / pinctrl-lpass-lpi force-suspend during s2idle) causes
+the SM8735P ADSP to enter a broken LPASS power-collapse path and bite
+its hardware watchdog ~0.9 s later, losing the ALSA card.
+
+Mark LPASS_HW_MACRO_VOTE and LPASS_HW_DCODEC_VOTE as CLK_IS_CRITICAL on
+qcom,sm8735 so both HW votes remain active across stream teardown and
+s2idle suspend/resume.
+
+Verified on real Xiaomi Pad 8 (yupei) hardware:
+- Cold boot with PipeWire/WirePlumber + full 4-speaker & DMIC UCM2: 0 ADSP crashes.
+- s2idle suspend/resume: success=1 fail=0 last_failed_dev='', XiaomiPad8 ALSA card
+  and PipeWire Speakers/Mic stay active after resume.
+---
+ sound/soc/qcom/qdsp6/q6dsp-lpass-clocks.c | 14 ++++++++++++--
+ 1 file changed, 12 insertions(+), 2 deletions(-)
+
+diff --git a/sound/soc/qcom/qdsp6/q6dsp-lpass-clocks.c b/sound/soc/qcom/qdsp6/q6dsp-lpass-clocks.c
+index 507cbe99d..4bc633354 100644
+--- a/sound/soc/qcom/qdsp6/q6dsp-lpass-clocks.c
++++ b/sound/soc/qcom/qdsp6/q6dsp-lpass-clocks.c
+@@ -168,10 +168,20 @@ int q6dsp_clock_dev_probe(struct platform_device *pdev)
+ 		clk->rate = q6dsp_clks[i].rate;
+ 		clk->hw.init = &init;
+ 
+-		if (clk->rate)
++		if (clk->rate) {
+ 			init.ops = &clk_q6dsp_ops;
+-		else
++		} else {
+ 			init.ops = &clk_vote_q6dsp_ops;
++			/*
++			 * On SM8735P (yupei), releasing LPASS macro/dcodec HW
++			 * votes after an AudioReach stream closes (or during
++			 * s2idle) triggers an ADSP hardware watchdog (~0.9 s).
++			 * Keep both HW votes active across stream close & s2idle.
++			 */
++			if (of_machine_is_compatible("qcom,sm8735") &&
++			    (id == LPASS_HW_MACRO_VOTE || id == LPASS_HW_DCODEC_VOTE))
++				init.flags |= CLK_IS_CRITICAL;
++		}
+ 
+ 		cc->clks[id] = clk;
+ 
+-- 
+2.43.0
+

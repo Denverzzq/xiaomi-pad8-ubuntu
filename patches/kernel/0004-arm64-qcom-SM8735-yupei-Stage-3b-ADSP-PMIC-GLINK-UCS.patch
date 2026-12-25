@@ -1,8 +1,8 @@
 From 4f14e7b2a5873cc98b1ccf550b2b6254e31b6a5f Mon Sep 17 00:00:00 2001
 From: yupei-dev <yupei-dev@localhost>
 Date: Mon, 21 Dec 2026 09:40:09 +0800
-Subject: [PATCH] arm64: qcom: SM8735 (yupei) Stage 3b - ADSP, PMIC GLINK/UCSI,
- 4nm QMP USB/DP PHY, QBG battery, FastRPC
+Subject: [PATCH 04/23] arm64: qcom: SM8735 (yupei) Stage 3b - ADSP, PMIC
+ GLINK/UCSI, 4nm QMP USB/DP PHY, QBG battery, FastRPC
 
 Add SM8735P (Xiaomi Pad 8 / yupei) Stage 3b subsystem support on top of Stage 3a native dual-DSI display:
 - IPC & ADSP: IPCC@406000, AOSS QMP@c300000, SMP2P ADSP, remoteproc_adsp@3000000 (qcom,sm8735-adsp-pas), qcom_pd_mapper match for sm8735/tuna/yupei (instance ID 74)

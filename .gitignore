@@ -1,0 +1,45 @@
+# Build working directories and outputs
+work/
+out/
+build/
+downloads/
+
+# Proprietary firmware, device trees, keys, and calibration data (NEVER commit)
+firmware/
+keys/
+stock-dt/
+private-firmware/
+*.bin
+*.mbn
+*.mdt
+*.b[0-9][0-9]
+*.elf
+*.tlv
+*.fw
+*.acdb
+*.qdb
+*.jsn
+*.dtb
+*.dtbo
+*.img
+*.raw.img
+*.zip
+*.tar.gz
+*.tar.xz
+*.deb
+*.so
+*.so.*
+*.o
+*.ko
+*.pem
+*.key
+*calibration*.json
+persist_sensors_registry/
+
+# Python / OS / Editor artifacts
+__pycache__/
+*.py[cod]
+.DS_Store
+Thumbs.db
+*.swp
+*~

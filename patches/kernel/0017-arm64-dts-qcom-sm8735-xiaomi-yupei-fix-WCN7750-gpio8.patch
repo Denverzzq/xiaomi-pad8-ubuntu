@@ -1,0 +1,71 @@
+From c82e4371bb660a49b470cdd59d6b96cd99f55408 Mon Sep 17 00:00:00 2001
+From: yupei-dev <yupei-dev@localhost>
+Date: Fri, 25 Dec 2026 10:31:54 +0800
+Subject: [PATCH 17/23] arm64: dts: qcom: sm8735-xiaomi-yupei: fix WCN7750
+ gpio80 Wi-Fi/BT coexistence
+
+On Xiaomi Pad 8 (yupei / SM8735P), gpio80 carries the shared WCN7750
+hardware WCN_SW_CTRL signal required by both WPSS/Wi-Fi and Bluetooth.
+Previously, bluetooth claimed gpio80 via both pinctrl (function =
+"wcn_sw_ctrl") and swctrl-gpios = <&tlmm 80>, which collided under
+pinctrl-msm strict pinmux enforcement and caused hci_uart_qca probe to
+fail with -EINVAL ("failed to acquire SW_CTRL gpio").
+
+Move gpio80 (wcn_sw_ctrl, bias-pull-down) into &tlmm default pinctrl so
+WPSS/Wi-Fi always sees wcn_sw_ctrl regardless of driver probe order, and
+drop the optional debug-only swctrl-gpios property from &bluetooth.
+
+Verified on real Xiaomi Pad 8 (yupei) hardware via pure-RAM fastboot
+boot: hci0 (qca/ornbtfw10.mbn + ornnv10.bin) and wlan0 (ath12k) run
+concurrently with 0 SW_CTRL/pin-80 errors, 0 WPSS crashes, and 0 SMMU
+faults (concurrent BLE scan: 179 devices / 1142 reports; Wi-Fi scan:
+63 / 47 APs across 2.4/5 GHz).
+---
+ arch/arm64/boot/dts/qcom/sm8735-xiaomi-yupei.dts | 14 +++++++++++---
+ 1 file changed, 11 insertions(+), 3 deletions(-)
+
+diff --git a/arch/arm64/boot/dts/qcom/sm8735-xiaomi-yupei.dts b/arch/arm64/boot/dts/qcom/sm8735-xiaomi-yupei.dts
+index 76465f14d..f61f73d70 100644
+--- a/arch/arm64/boot/dts/qcom/sm8735-xiaomi-yupei.dts
++++ b/arch/arm64/boot/dts/qcom/sm8735-xiaomi-yupei.dts
+@@ -517,11 +517,10 @@ &uart14 {
+ 	bluetooth: bluetooth {
+ 		compatible = "qcom,wcn7750-bt";
+ 
+-		pinctrl-0 = <&bt_en_default>, <&bt_sw_ctrl_default>;
++		pinctrl-0 = <&bt_en_default>;
+ 		pinctrl-names = "default";
+ 
+ 		enable-gpios = <&pm8550vs_g_gpios 4 GPIO_ACTIVE_HIGH>;
+-		swctrl-gpios = <&tlmm 80 GPIO_ACTIVE_HIGH>;
+ 
+ 		clocks = <&rpmhcc RPMH_RF_CLK1>;
+ 
+@@ -944,6 +943,9 @@ &tlmm {
+ 	 */
+ 	gpio-reserved-ranges = <4 4>, <54 1>, <82 2>, <111 2>;
+ 
++	pinctrl-0 = <&wcn_sw_ctrl_default>;
++	pinctrl-names = "default";
++
+ 	charger_cp_int_default: charger-cp-int-default-state {
+ 		pins = "gpio190";
+ 		function = "gpio";
+@@ -951,7 +953,13 @@ charger_cp_int_default: charger-cp-int-default-state {
+ 		bias-disable;
+ 	};
+ 
+-	bt_sw_ctrl_default: bt-sw-ctrl-default-state {
++	/*
++	 * Shared WCN7750 hardware SW_CTRL line (gpio80) required by WPSS/Wi-Fi
++	 * and BT. Muxed via TLMM default state so WPSS always sees wcn_sw_ctrl
++	 * regardless of probe order, without conflicting with strict pinmux vs
++	 * swctrl-gpios in hci_uart_qca.
++	 */
++	wcn_sw_ctrl_default: wcn-sw-ctrl-default-state {
+ 		pins = "gpio80";
+ 		function = "wcn_sw_ctrl";
+ 		bias-pull-down;
+-- 
+2.43.0
+

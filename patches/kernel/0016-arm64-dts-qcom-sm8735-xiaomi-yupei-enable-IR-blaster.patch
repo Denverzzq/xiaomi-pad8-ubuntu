@@ -1,0 +1,297 @@
+From 675a24ded9634f4f7177266ee914f4b201a3fcc6 Mon Sep 17 00:00:00 2001
+From: yupei-dev <yupei-dev@localhost>
+Date: Fri, 25 Dec 2026 10:13:51 +0800
+Subject: [PATCH 16/23] arm64: dts: qcom: sm8735-xiaomi-yupei: enable IR
+ blaster (ir-spi) and pen charger (sc96231)
+
+Add QUPv3_2 i2c8@880000 and spi10@888000 controllers with stock TLMM
+pinctrls to sm8735.dtsi, and enable both peripherals on Xiaomi Pad 8
+(yupei / SM8735P):
+- spi10 -> irled@0 (xiaomi,piano-ir-spi, 19.2 MHz) with MOSI driven low
+  in idle/sleep states.
+- i2c8 -> pen-transmitter@38 (southchip,sc96231) powered by GPIO79
+  regulator-fixed pen_boost, TX enable GPIO38, LP enable GPIO98,
+  interrupt GPIO29, 6 pen Hall GPIOs (28/135/167/157/137/168), and
+  folio GPIOs (134 shared with switch-lid, 46 folio back hall).
+- Remove redundant switch-table from gpio-keys (SW_TABLET_MODE is
+  provided by nanosic,wn8030-piano) so gpiolib-shared only proxies the
+  single shared lid GPIO134 cleanly without multi-index lookup collision.
+
+Verified via pure-RAM fastboot boot (ufs@1d84000 disabled):
+- ir-spi registers /sys/class/rc/rc0 + /dev/lirc0, NEC TX 38 kHz OK.
+- sc96231 probes cleanly at 16-0038 with firmware 0x7, zero GPIO134
+  conflict with gpio-keys.
+---
+ .../boot/dts/qcom/sm8735-xiaomi-yupei.dts     | 106 +++++++++++++++--
+ arch/arm64/boot/dts/qcom/sm8735.dtsi          | 112 ++++++++++++++++++
+ 2 files changed, 211 insertions(+), 7 deletions(-)
+
+diff --git a/arch/arm64/boot/dts/qcom/sm8735-xiaomi-yupei.dts b/arch/arm64/boot/dts/qcom/sm8735-xiaomi-yupei.dts
+index 3e60fbc50..76465f14d 100644
+--- a/arch/arm64/boot/dts/qcom/sm8735-xiaomi-yupei.dts
++++ b/arch/arm64/boot/dts/qcom/sm8735-xiaomi-yupei.dts
+@@ -185,13 +185,6 @@ switch-lid {
+ 			wakeup-source;
+ 			wakeup-event-action = <EV_ACT_DEASSERTED>;
+ 		};
+-
+-		switch-table {
+-			label = "Tablet Mode";
+-			gpios = <&tlmm 46 GPIO_ACTIVE_LOW>;
+-			linux,input-type = <EV_SW>;
+-			linux,code = <SW_TABLET_MODE>;
+-		};
+ 	};
+ 
+ 	panel_vsp: regulator-panel-vsp {
+@@ -216,6 +209,15 @@ panel_vsn: regulator-panel-vsn {
+ 		regulator-boot-on;
+ 	};
+ 
++	pen_boost: regulator-pen-boost {
++		compatible = "regulator-fixed";
++		regulator-name = "pen_boost";
++		regulator-min-microvolt = <5000000>;
++		regulator-max-microvolt = <5000000>;
++		gpio = <&tlmm 79 GPIO_ACTIVE_HIGH>;
++		enable-active-high;
++	};
++
+ 	reserved-memory {
+ 		ramoops@a3500000 {
+ 			compatible = "ramoops";
+@@ -465,6 +467,50 @@ &qupv3_2 {
+ 	status = "okay";
+ };
+ 
++&i2c8 {
++	status = "okay";
++
++	pen-transmitter@38 {
++		compatible = "southchip,sc96231";
++		reg = <0x38>;
++
++		vin-supply = <&pen_boost>;
++
++		enable-gpios = <&tlmm 38 GPIO_ACTIVE_HIGH>;
++		lp-enable-gpios = <&tlmm 98 GPIO_ACTIVE_HIGH>;
++		hall-gpios = <&tlmm 28 GPIO_ACTIVE_LOW>,
++			     <&tlmm 135 GPIO_ACTIVE_LOW>,
++			     <&tlmm 167 GPIO_ACTIVE_LOW>,
++			     <&tlmm 157 GPIO_ACTIVE_LOW>,
++			     <&tlmm 137 GPIO_ACTIVE_LOW>,
++			     <&tlmm 168 GPIO_ACTIVE_LOW>;
++		/* GPIO134 is shared with switch-lid; GPIO46 is folio back hall. */
++		keyboard-gpios = <&tlmm 134 GPIO_ACTIVE_LOW>,
++				 <&tlmm 46 GPIO_ACTIVE_LOW>;
++
++		interrupt-parent = <&tlmm>;
++		interrupts = <29 IRQ_TYPE_EDGE_FALLING>;
++
++		pinctrl-0 = <&sc96231_int_state>, <&sc96231_enable_state>,
++			    <&sc96231_lp_enable_state>, <&sc96231_hall_state>;
++		pinctrl-names = "default";
++	};
++};
++
++&spi10 {
++	pinctrl-names = "default", "idle", "sleep";
++	pinctrl-0 = <&qup_spi10_data_clk>, <&qup_spi10_cs>;
++	pinctrl-1 = <&ir_spi10_sleep>, <&ir_spi10_mosi_idle>;
++	pinctrl-2 = <&ir_spi10_sleep>, <&ir_spi10_mosi_idle>;
++	status = "okay";
++
++	irled@0 {
++		compatible = "xiaomi,piano-ir-spi";
++		reg = <0>;
++		spi-max-frequency = <19200000>;
++	};
++};
++
+ &uart14 {
+ 	status = "okay";
+ 
+@@ -1024,4 +1070,50 @@ ctrl-pins {
+ 			bias-disable;
+ 		};
+ 	};
++
++	sc96231_int_state: sc96231-int-state {
++		pins = "gpio29";
++		function = "gpio";
++		drive-strength = <2>;
++		bias-pull-up;
++	};
++
++	sc96231_enable_state: sc96231-enable-state {
++		pins = "gpio38";
++		function = "gpio";
++		drive-strength = <2>;
++		output-low;
++		bias-disable;
++	};
++
++	sc96231_lp_enable_state: sc96231-lp-enable-state {
++		pins = "gpio98";
++		function = "gpio";
++		drive-strength = <2>;
++		output-high;
++		bias-disable;
++	};
++
++	sc96231_hall_state: sc96231-hall-state {
++		pins = "gpio28", "gpio135", "gpio167", "gpio157", "gpio137", "gpio168", "gpio46";
++		function = "gpio";
++		drive-strength = <2>;
++		input-enable;
++		bias-pull-up;
++	};
++
++	ir_spi10_sleep: ir-spi10-sleep-state {
++		pins = "gpio56", "gpio58", "gpio59";
++		function = "gpio";
++		drive-strength = <2>;
++		bias-disable;
++	};
++
++	ir_spi10_mosi_idle: ir-spi10-mosi-idle-state {
++		pins = "gpio57";
++		function = "gpio";
++		drive-strength = <2>;
++		bias-disable;
++		output-low;
++	};
+ };
+diff --git a/arch/arm64/boot/dts/qcom/sm8735.dtsi b/arch/arm64/boot/dts/qcom/sm8735.dtsi
+index 1a7604cd8..7ba4f0837 100644
+--- a/arch/arm64/boot/dts/qcom/sm8735.dtsi
++++ b/arch/arm64/boot/dts/qcom/sm8735.dtsi
+@@ -670,6 +670,72 @@ qupv3_2: geniqup@8c0000 {
+ 
+ 			status = "disabled";
+ 
++			i2c8: i2c@880000 {
++				compatible = "qcom,geni-i2c";
++				reg = <0x0 0x00880000 0x0 0x4000>;
++
++				interrupts = <GIC_SPI 373 IRQ_TYPE_LEVEL_HIGH>;
++
++				clocks = <&gcc GCC_QUPV3_WRAP2_S0_CLK>;
++				clock-names = "se";
++
++				interconnects = <&clk_virt MASTER_QUP_CORE_2 QCOM_ICC_TAG_ALWAYS
++						 &clk_virt SLAVE_QUP_CORE_2 QCOM_ICC_TAG_ALWAYS>,
++						<&gem_noc MASTER_APPSS_PROC QCOM_ICC_TAG_ALWAYS
++						 &config_noc SLAVE_QUP_2 QCOM_ICC_TAG_ALWAYS>,
++						<&aggre2_noc MASTER_QUP_2 QCOM_ICC_TAG_ALWAYS
++						 &mc_virt SLAVE_EBI1 QCOM_ICC_TAG_ALWAYS>;
++				interconnect-names = "qup-core",
++						     "qup-config",
++						     "qup-memory";
++
++				dmas = <&gpi_dma2 0 0 QCOM_GPI_I2C>,
++				       <&gpi_dma2 1 0 QCOM_GPI_I2C>;
++				dma-names = "tx",
++					    "rx";
++
++				pinctrl-0 = <&qup_i2c8_data_clk>;
++				pinctrl-names = "default";
++
++				#address-cells = <1>;
++				#size-cells = <0>;
++
++				status = "disabled";
++			};
++
++			spi10: spi@888000 {
++				compatible = "qcom,geni-spi";
++				reg = <0x0 0x00888000 0x0 0x4000>;
++
++				interrupts = <GIC_SPI 584 IRQ_TYPE_LEVEL_HIGH>;
++
++				clocks = <&gcc GCC_QUPV3_WRAP2_S2_CLK>;
++				clock-names = "se";
++
++				interconnects = <&clk_virt MASTER_QUP_CORE_2 QCOM_ICC_TAG_ALWAYS
++						 &clk_virt SLAVE_QUP_CORE_2 QCOM_ICC_TAG_ALWAYS>,
++						<&gem_noc MASTER_APPSS_PROC QCOM_ICC_TAG_ALWAYS
++						 &config_noc SLAVE_QUP_2 QCOM_ICC_TAG_ALWAYS>,
++						<&aggre2_noc MASTER_QUP_2 QCOM_ICC_TAG_ALWAYS
++						 &mc_virt SLAVE_EBI1 QCOM_ICC_TAG_ALWAYS>;
++				interconnect-names = "qup-core",
++						     "qup-config",
++						     "qup-memory";
++
++				dmas = <&gpi_dma2 0 2 QCOM_GPI_SPI>,
++				       <&gpi_dma2 1 2 QCOM_GPI_SPI>;
++				dma-names = "tx",
++					    "rx";
++
++				pinctrl-0 = <&qup_spi10_data_clk &qup_spi10_cs>;
++				pinctrl-names = "default";
++
++				#address-cells = <1>;
++				#size-cells = <0>;
++
++				status = "disabled";
++			};
++
+ 			i2c11: i2c@88c000 {
+ 				compatible = "qcom,geni-i2c";
+ 				reg = <0x0 0x0088c000 0x0 0x4000>;
+@@ -2416,6 +2482,52 @@ scl-pins {
+ 				};
+ 			};
+ 
++			qup_i2c8_data_clk: qup-i2c8-state {
++				sda-pins {
++					pins = "gpio0";
++					function = "qup2_se0_l0";
++					drive-strength = <2>;
++					bias-pull-up;
++				};
++
++				scl-pins {
++					pins = "gpio1";
++					function = "qup2_se0_l1";
++					drive-strength = <2>;
++					bias-pull-up;
++				};
++			};
++
++			qup_spi10_data_clk: qup-spi10-data-clk-state {
++				miso-pins {
++					pins = "gpio56";
++					function = "qup2_se2_l0";
++					drive-strength = <6>;
++					bias-disable;
++				};
++
++				mosi-pins {
++					pins = "gpio57";
++					function = "qup2_se2_l1";
++					drive-strength = <6>;
++					bias-disable;
++				};
++
++				clk-pins {
++					pins = "gpio58";
++					function = "qup2_se2_l2";
++					drive-strength = <6>;
++					bias-disable;
++				};
++			};
++
++			qup_spi10_cs: qup-spi10-cs-state {
++				pins = "gpio59";
++				function = "qup2_se2_l3";
++				drive-strength = <6>;
++				bias-disable;
++			};
++
+ 			qup_i2c11_data_clk: qup-i2c11-state {
+ 				sda-pins {
+ 					pins = "gpio36";
+-- 
+2.43.0
+

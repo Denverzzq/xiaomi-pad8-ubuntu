@@ -1,0 +1,60 @@
+From ef55ccbfcbb82836fe099d74023d562f74e688c1 Mon Sep 17 00:00:00 2001
+From: yupei-dev <yupei-dev@localhost>
+Date: Tue, 22 Dec 2026 10:26:45 +0800
+Subject: [PATCH 13/23] arm64: dts: qcom: sm8735-xiaomi-yupei: match stock 4 mA
+ Primary TDM pinctrl drive-strength
+
+---
+ arch/arm64/boot/dts/qcom/sm8735-xiaomi-yupei.dts | 14 +++++++++-----
+ 1 file changed, 9 insertions(+), 5 deletions(-)
+
+diff --git a/arch/arm64/boot/dts/qcom/sm8735-xiaomi-yupei.dts b/arch/arm64/boot/dts/qcom/sm8735-xiaomi-yupei.dts
+index d617502f1..77bd17139 100644
+--- a/arch/arm64/boot/dts/qcom/sm8735-xiaomi-yupei.dts
++++ b/arch/arm64/boot/dts/qcom/sm8735-xiaomi-yupei.dts
+@@ -900,33 +900,37 @@ cdc_dmic_enable_active: cdc-dmic-enable-active-state {
+ 		output-high;
+ 	};
+ 
++	/* Match stock yupei-dtbo-os4.0.12.0.dts (4 mA on i2s0 + pull-down on sd1):
++	 * 8 mA causes transmission-line ringing on the long trace to the left-side
++	 * SIA9187 amps (0x6c/0x6d), producing ~50% THD even-harmonic distortion.
++	 */
+ 	pri_tdm_default: pri-tdm-default-state {
+ 		sck-pins {
+ 			pins = "gpio128";
+ 			function = "i2s0_sck";
+-			drive-strength = <8>;
++			drive-strength = <4>;
+ 			bias-disable;
+ 		};
+ 
+ 		ws-pins {
+ 			pins = "gpio129";
+ 			function = "i2s0_ws";
+-			drive-strength = <8>;
++			drive-strength = <4>;
+ 			bias-disable;
+ 		};
+ 
+ 		data0-pins {
+ 			pins = "gpio130";
+ 			function = "i2s0_data0";
+-			drive-strength = <8>;
++			drive-strength = <4>;
+ 			bias-disable;
+ 		};
+ 
+ 		data1-pins {
+ 			pins = "gpio131";
+ 			function = "i2s0_data1";
+-			drive-strength = <8>;
+-			bias-disable;
++			drive-strength = <4>;
++			bias-pull-down;
+ 		};
+ 	};
+ 
+-- 
+2.43.0
+

@@ -1,0 +1,290 @@
+From 776f754e2f25a6ccf49068d4cf5ce4f5bc3874d7 Mon Sep 17 00:00:00 2001
+From: yupei-dev <yupei-dev@localhost>
+Date: Tue, 22 Dec 2026 09:24:16 +0800
+Subject: [PATCH 11/23] power: supply: bq25960/xiaomi_qbg: keep continuous ADC
+ active across unplugs and log full PPS diagnostics
+
+---
+ drivers/power/supply/bq25980_charger.c | 87 +++++++++++++++++++++++---
+ drivers/power/supply/bq25980_charger.h |  5 ++
+ drivers/power/supply/xiaomi_qbg.c      | 35 +++++++----
+ include/linux/power/bq25960_cp.h       |  6 ++
+ 4 files changed, 112 insertions(+), 21 deletions(-)
+
+diff --git a/drivers/power/supply/bq25980_charger.c b/drivers/power/supply/bq25980_charger.c
+index 48b375dd5..8e02e3c20 100644
+--- a/drivers/power/supply/bq25980_charger.c
++++ b/drivers/power/supply/bq25980_charger.c
+@@ -524,6 +524,41 @@ static int bq25980_set_chg_en(struct bq25980_device *bq, bool en_chg)
+ 	return 0;
+ }
+ 
++/*
++ * Ensure the BQ25960/BQ25980 ADC is running in continuous mode (ADC_EN=1,
++ * ADC_RATE=0) with VBUS/IBUS/VBAT/TDIE channels enabled. BQ25960 hardware
++ * automatically clears ADC_EN when VBUS is removed or during standby, which
++ * otherwise leaves VBUS_ADC frozen at the stale 5 V boot reading.
++ */
++static int bq25980_ensure_adc_continuous_locked(struct bq25980_device *bq,
++						bool wait_settle)
++{
++	unsigned int adc1 = 0, adc2 = 0;
++	int ret;
++
++	ret = regmap_read(bq->regmap, BQ25980_ADC_CONTROL1, &adc1);
++	if (ret)
++		return ret;
++	ret = regmap_read(bq->regmap, BQ25980_ADC_CONTROL2, &adc2);
++	if (ret)
++		return ret;
++
++	if ((adc1 & BQ25980_ADC_CONT_MASK) == BQ25980_ADC_EN && adc2 == 0)
++		return 0;
++
++	ret = regmap_write(bq->regmap, BQ25980_ADC_CONTROL2, 0x00);
++	if (ret)
++		return ret;
++	ret = regmap_write(bq->regmap, BQ25980_ADC_CONTROL1, BQ25980_ADC_EN);
++	if (ret)
++		return ret;
++
++	if (wait_settle)
++		msleep(30);
++
++	return 0;
++}
++
+ static int bq25980_get_adc_ibus(struct bq25980_device *bq)
+ {
+ 	int ibus_adc_lsb, ibus_adc_msb;
+@@ -840,7 +875,14 @@ static int bq25980_get_charger_property(struct power_supply *psy,
+ 		break;
+ 
+ 	case POWER_SUPPLY_PROP_CURRENT_NOW:
+-		ret = bq25980_get_adc_ibus(bq);
++		mutex_lock(&bq->lock);
++		if (!bq->suspended) {
++			bq25980_ensure_adc_continuous_locked(bq, true);
++			ret = bq25980_get_adc_ibus(bq);
++		} else {
++			ret = 0;
++		}
++		mutex_unlock(&bq->lock);
+ 		if (ret < 0)
+ 			return ret;
+ 
+@@ -848,7 +890,14 @@ static int bq25980_get_charger_property(struct power_supply *psy,
+ 		break;
+ 
+ 	case POWER_SUPPLY_PROP_VOLTAGE_NOW:
+-		ret = bq25980_get_adc_vbus(bq);
++		mutex_lock(&bq->lock);
++		if (!bq->suspended) {
++			bq25980_ensure_adc_continuous_locked(bq, true);
++			ret = bq25980_get_adc_vbus(bq);
++		} else {
++			ret = 0;
++		}
++		mutex_unlock(&bq->lock);
+ 		if (ret < 0)
+ 			return ret;
+ 
+@@ -1346,8 +1395,7 @@ static int bq25980_hw_init(struct bq25980_device *bq)
+ 	if (ret)
+ 		return ret;
+ 
+-	ret = regmap_update_bits(bq->regmap, BQ25980_ADC_CONTROL1,
+-				 BQ25980_ADC_EN, BQ25980_ADC_EN);
++	ret = bq25980_ensure_adc_continuous_locked(bq, false);
+ 	if (ret)
+ 		return ret;
+ 
+@@ -1509,9 +1557,8 @@ int bq25960_cp_set_enable(struct bq25980_device *bq, bool enable)
+ 		return 0;
+ 	}
+ 	if (enable) {
+-		/* Ensure ADC is active, 2:1 SC mode (not bypass/HiZ), stale flags cleared, WDT fresh */
+-		ret = regmap_update_bits(bq->regmap, BQ25980_ADC_CONTROL1,
+-					 BQ25980_ADC_EN, BQ25980_ADC_EN);
++		/* Ensure continuous ADC is active, 2:1 SC mode (not bypass/HiZ), stale flags cleared, WDT fresh */
++		ret = bq25980_ensure_adc_continuous_locked(bq, false);
+ 		if (!ret)
+ 			ret = regmap_update_bits(bq->regmap, BQ25980_CHRGR_CTRL_2,
+ 						 BQ25980_EN_BYPASS | BQ25980_EN_HIZ, 0);
+@@ -1562,7 +1609,8 @@ int bq25960_cp_get_telemetry(struct bq25980_device *bq,
+ 			     struct bq25960_cp_telemetry *out)
+ {
+ 	struct bq25980_state st;
+-	unsigned int ctrl2 = 0, s1 = 0, s2 = 0, s3 = 0, s4 = 0;
++	unsigned int adc1 = 0, ctrl2 = 0, s1 = 0, s2 = 0, s3 = 0, s4 = 0;
++	unsigned int f1 = 0, f2 = 0, f3 = 0, f4 = 0, f5 = 0;
+ 	unsigned int t_msb = 0, t_lsb = 0;
+ 	int vbus, ibus, vbat, ret;
+ 
+@@ -1574,12 +1622,19 @@ int bq25960_cp_get_telemetry(struct bq25980_device *bq,
+ 		mutex_unlock(&bq->lock);
+ 		return -EPERM;
+ 	}
++	/* Re-enable continuous ADC if hardware cleared ADC_EN on prior unplug */
++	ret = bq25980_ensure_adc_continuous_locked(bq, true);
++	if (ret) {
++		mutex_unlock(&bq->lock);
++		return ret;
++	}
+ 	ret = bq25980_get_state(bq, &st);
+ 	if (ret) {
+ 		mutex_unlock(&bq->lock);
+ 		return ret;
+ 	}
+ 	bq->state = st;
++	regmap_read(bq->regmap, BQ25980_ADC_CONTROL1, &adc1);
+ 	regmap_read(bq->regmap, BQ25980_CHRGR_CTRL_2, &ctrl2);
+ 	regmap_read(bq->regmap, BQ25980_STAT1, &s1);
+ 	regmap_read(bq->regmap, BQ25980_STAT2, &s2);
+@@ -1593,16 +1648,29 @@ int bq25960_cp_get_telemetry(struct bq25980_device *bq,
+ 
+ 	out->enabled = st.ce && !st.hiz;
+ 	out->faulted = bq->fault_latched || st.ovp || st.ocp || st.tflt || st.wdt;
++	if (!out->enabled || out->faulted) {
++		regmap_read(bq->regmap, BQ25980_FLAG1, &f1);
++		regmap_read(bq->regmap, BQ25980_FLAG2, &f2);
++		regmap_read(bq->regmap, BQ25980_FLAG3, &f3);
++		regmap_read(bq->regmap, BQ25980_FLAG4, &f4);
++		regmap_read(bq->regmap, BQ25980_FLAG5, &f5);
++	}
+ 	out->vbus_mv = vbus >= 0 ? vbus / 1000 : 0;
+ 	out->ibus_ma = ibus >= 0 ? ibus / 1000 : 0;
+ 	out->vbat_mv = vbat >= 0 ? vbat / 1000 : 0;
+ 	/* TDIE_ADC is 0.5 degC/LSB -> *5 gives deci-degC */
+ 	out->tdie_decic = (((t_msb & 0x01) << 8) | (t_lsb & 0xff)) * 5;
++	out->adc_ctrl1 = adc1;
+ 	out->ctrl2 = ctrl2;
+ 	out->stat1 = s1;
+ 	out->stat2 = s2;
+ 	out->stat3 = s3;
+ 	out->stat4 = s4;
++	out->flag1 = f1;
++	out->flag2 = f2;
++	out->flag3 = f3;
++	out->flag4 = f4;
++	out->flag5 = f5;
+ 	mutex_unlock(&bq->lock);
+ 	return 0;
+ }
+@@ -1642,8 +1710,7 @@ static int bq25980_resume(struct device *dev)
+ 
+ 	mutex_lock(&bq->lock);
+ 	WRITE_ONCE(bq->suspended, false);
+-	regmap_update_bits(bq->regmap, BQ25980_ADC_CONTROL1,
+-			   BQ25980_ADC_EN, BQ25980_ADC_EN);
++	bq25980_ensure_adc_continuous_locked(bq, false);
+ 	if (bq->watchdog_timer) {
+ 		bq25980_set_wdt_locked(bq, true);
+ 		queue_delayed_work(system_dfl_wq, &bq->wdt_work,
+diff --git a/drivers/power/supply/bq25980_charger.h b/drivers/power/supply/bq25980_charger.h
+index c96de51ad..5f1b46300 100644
+--- a/drivers/power/supply/bq25980_charger.h
++++ b/drivers/power/supply/bq25980_charger.h
+@@ -164,6 +164,11 @@
+ #define BQ25980_CHG_EN			BIT(4)
+ #define BQ25980_EN_HIZ			BIT(6)
+ #define BQ25980_ADC_EN			BIT(7)
++#define BQ25980_ADC_RATE		BIT(6) /* 0 = continuous, 1 = one-shot */
++#define BQ25980_ADC_IBUS_DIS		BIT(2)
++#define BQ25980_ADC_VBUS_DIS		BIT(1)
++#define BQ25980_ADC_CONT_MASK		(BQ25980_ADC_EN | BQ25980_ADC_RATE | \
++					 BQ25980_ADC_IBUS_DIS | BQ25980_ADC_VBUS_DIS)
+ 
+ #define BQ25980_ADC_VOLT_STEP_uV        1000
+ #define BQ25980_ADC_CURR_STEP_uA        1000
+diff --git a/drivers/power/supply/xiaomi_qbg.c b/drivers/power/supply/xiaomi_qbg.c
+index 307e48d84..03a252511 100644
+--- a/drivers/power/supply/xiaomi_qbg.c
++++ b/drivers/power/supply/xiaomi_qbg.c
+@@ -816,13 +816,16 @@ static bool xiaomi_qbg_try_pps_cp_locked(struct xiaomi_qbg *xq, u32 vbat_mv,
+ 			}
+ 		}
+ 		if (!vbus_ready) {
+-			u32 usb_vbus_uv = 0;
++			u32 mca_vbus_uv = 0;
+ 
+ 			xiaomi_chan_read_u32(xq, &xq->mca, MCA_PROP_USB_VOLTAGE_NOW,
+-					     &usb_vbus_uv);
++					     &mca_vbus_uv);
+ 			dev_warn(xq->dev,
+-				 "PPS start: VBUS did not settle (req=%u mV, cp_vbus=%d mV, usb_vbus=%u mV, vbat=%u mV)\n",
+-				 start_mv, telem.vbus_mv, usb_vbus_uv / 1000, vbat_mv);
++				 "PPS start: VBUS did not settle (req=%u mV mca_vbus=%u mV cp_vbus=%d mV vbat=%u mV ADC1=%02x CTRL2=%02x STAT=%02x,%02x,%02x,%02x FLAG=%02x,%02x,%02x,%02x,%02x)\n",
++				 start_mv, mca_vbus_uv / 1000, telem.vbus_mv, vbat_mv,
++				 telem.adc_ctrl1, telem.ctrl2,
++				 telem.stat1, telem.stat2, telem.stat3, telem.stat4,
++				 telem.flag1, telem.flag2, telem.flag3, telem.flag4, telem.flag5);
+ 			goto err_abort;
+ 		}
+ 
+@@ -834,12 +837,17 @@ static bool xiaomi_qbg_try_pps_cp_locked(struct xiaomi_qbg *xq, u32 vbat_mv,
+ 
+ 		msleep(150);
+ 		if (bq25960_cp_get_telemetry(cp, &telem) || telem.faulted || !telem.enabled) {
++			u32 mca_vbus_uv = 0;
++
++			xiaomi_chan_read_u32(xq, &xq->mca, MCA_PROP_USB_VOLTAGE_NOW,
++					     &mca_vbus_uv);
+ 			dev_warn(xq->dev,
+-				 "PPS start: BQ25960 turned off immediately (en=%d flt=%d req=%u mV cp_vbus=%d mV cp_ibus=%d mA vbat=%u mV CTRL2=%02x STAT=%02x,%02x,%02x,%02x)\n",
++				 "PPS start: BQ25960 turned off immediately (en=%d flt=%d req=%u mV mca_vbus=%u mV cp_vbus=%d mV cp_ibus=%d mA vbat=%u mV ADC1=%02x CTRL2=%02x STAT=%02x,%02x,%02x,%02x FLAG=%02x,%02x,%02x,%02x,%02x)\n",
+ 				 telem.enabled, telem.faulted, start_mv,
+-				 telem.vbus_mv, telem.ibus_ma, vbat_mv,
+-				 telem.ctrl2, telem.stat1, telem.stat2,
+-				 telem.stat3, telem.stat4);
++				 mca_vbus_uv / 1000, telem.vbus_mv, telem.ibus_ma, vbat_mv,
++				 telem.adc_ctrl1, telem.ctrl2,
++				 telem.stat1, telem.stat2, telem.stat3, telem.stat4,
++				 telem.flag1, telem.flag2, telem.flag3, telem.flag4, telem.flag5);
+ 			goto err_abort;
+ 		}
+ 
+@@ -861,10 +869,15 @@ static bool xiaomi_qbg_try_pps_cp_locked(struct xiaomi_qbg *xq, u32 vbat_mv,
+ 
+ 	/* --- Phase B: Verify pump stayed alive & within VBUS/thermal bounds --- */
+ 	if (!telem.enabled) {
++		u32 mca_vbus_uv = 0;
++
++		xiaomi_chan_read_u32(xq, &xq->mca, MCA_PROP_USB_VOLTAGE_NOW, &mca_vbus_uv);
+ 		dev_warn(xq->dev,
+-			 "BQ25960 turned itself off (req=%u mV cp_vbus=%d mV cp_ibus=%d mA vbat=%u mV CTRL2=%02x STAT=%02x,%02x,%02x,%02x)\n",
+-			 xq->cp_req_mv, telem.vbus_mv, telem.ibus_ma, vbat_mv,
+-			 telem.ctrl2, telem.stat1, telem.stat2, telem.stat3, telem.stat4);
++			 "BQ25960 turned itself off (req=%u mV mca_vbus=%u mV cp_vbus=%d mV cp_ibus=%d mA vbat=%u mV ADC1=%02x CTRL2=%02x STAT=%02x,%02x,%02x,%02x FLAG=%02x,%02x,%02x,%02x,%02x)\n",
++			 xq->cp_req_mv, mca_vbus_uv / 1000, telem.vbus_mv, telem.ibus_ma, vbat_mv,
++			 telem.adc_ctrl1, telem.ctrl2,
++			 telem.stat1, telem.stat2, telem.stat3, telem.stat4,
++			 telem.flag1, telem.flag2, telem.flag3, telem.flag4, telem.flag5);
+ 		goto err_abort;
+ 	}
+ 	if (telem.vbus_mv >= 11200 ||
+diff --git a/include/linux/power/bq25960_cp.h b/include/linux/power/bq25960_cp.h
+index d740c1152..bd89719d7 100644
+--- a/include/linux/power/bq25960_cp.h
++++ b/include/linux/power/bq25960_cp.h
+@@ -18,11 +18,17 @@ struct bq25960_cp_telemetry {
+ 	int ibus_ma;
+ 	int vbat_mv;
+ 	int tdie_decic;
++	u8 adc_ctrl1;
+ 	u8 ctrl2;
+ 	u8 stat1;
+ 	u8 stat2;
+ 	u8 stat3;
+ 	u8 stat4;
++	u8 flag1;
++	u8 flag2;
++	u8 flag3;
++	u8 flag4;
++	u8 flag5;
+ };
+ 
+ #if IS_ENABLED(CONFIG_CHARGER_BQ25980)
+-- 
+2.43.0
+

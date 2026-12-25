@@ -3,7 +3,7 @@
 > **文档状态**：✅ 已完成全链路实机交叉核验（基于 Stage 0–4b 实机运行态验证 + Stage 5 三路硬件调研 + 原厂固件静态解析）  
 > **对应代码基线**：内核分支 `yupei/stage4`（commit `b8d26f2d1`，基于 Linux `7.4-rc2`）  
 > **关联文档**：[总移植规划](yupei-porting-plan.md) · [Stage 1 规格](stage1-bringup-spec.md) · [Stage 2/3a 规格](stage2-3a-peripherals-display-spec.md) · [Stage 3b 规格](stage3b-adsp-power-sensors-spec.md) · [Stage 4 规格](stage4-gpu-video-spec.md) · [Stage 5 规格](stage5-connectivity-audio-power-spec.md)  
-> **参考项目**：[xiaomipad-8pro-mainline-main](../xiaomipad-8pro-mainline-main/README.md)（小米平板 8 Pro / `piano` / SM8750P —— **硬件架构多处不同，严禁混淆**）
+> **参考项目**：[xiaomipad-8pro-mainline](https://github.com/yzddmr6/xiaomipad-8pro-mainline)（小米平板 8 Pro / `piano` / SM8750P —— **硬件架构多处不同，严禁混淆**）
 
 ---
 
@@ -47,7 +47,7 @@
 | **传感器（SSC）** | ADSP SSC（`hexagonrpcd` + `libssc`） | **ADSP SSC**（`lsm6dso` 加/陀螺、`qmc6308` 磁力、`stk3bcx` 光感/接近、`sx937x` SAR） | 内核侧 ADSP + `qcom_pd_mapper`（实例 `74`）+ FastRPC `/dev/fastrpc-adsp-secure` + 6 路 SMMU `compute-cb@3..8` 已就绪；私有配置 `odm/vendor/persist` 已只读提取备份 | ✅ 内核 Stage 3b 已通 / 🔄 用户态待 Stage 6 |
 | **存储（UFS）** | 铠侠 UFS | **海力士 UFS 4.0 MCQ**（`HN8T171EJKX151`） | `ufshc@1d84000`（`qcom,ufshc`）；Stage 2a 专用诊断 DTS 只读探盘通过；纯 RAM 阶段主板级 DTS 保持 `disabled` | ✅ [只读实机跑通] Stage 2a |
 | **休眠与唤醒源** | PMK8550 PON + 霍尔 + 键盘 | **PMK8550 `pon`（电源/音量减）+ `pmxr2230` GPIO6（音量加）+ 霍尔 `GPIO134` + 磁吸键盘 `GPIO169`** | `s2idle` 需补齐 `cpus/idle-states`、`domain-idle-states`、`cluster_pd` 与 `apps_rsc` `power-domains = <&cluster_pd>`；`switch-lid`（`GPIO134`，PDC 121）必须设 `wakeup-event-action = <EV_ACT_DEASSERTED>` 防止合盖误唤醒 | 🔄 [调研实锤] 待 Stage 5c |
-| **摄像头** | 后 S5KJN1 / 前 OV32D40 | **后 OV13B10（+ `CN3927V` 对焦马达）/ 前 OV08D10** | `cam_cci1`（后摄 + 马达）与 `cam_cci0`（前摄），需 `camcc-sm8735` 与独立传感器驱动 | ⏳ 待 Stage 6 |
+| **摄像头** | 后 S5KJN1 / 前 OV32D40 | **后 OV13B10（`0x10` + `CN3927V@0x0c`）/ 前 OV08D10（`0x10`）** | `camcc@ade0000` + `cambistmclkcc@1760000` + Titan 975 CAMSS（`isp@ac86000`）；`cam_cci1@ac7c000`（后摄 4-lane→`csiphy3` + 马达）与 `cam_cci0@ac7b000`（前摄 2-lane→`csiphy4`），均需 `bias-pull-up`；`libcamera 0.7.0` SoftISP + `/dev/dma_heap/system` | ✅ [实机跑通] Stage 6C-1 |
 | **红外 / 笔充** | `ir-spi` | **`ir-spi` + `sc96231` 手写笔无线充** | `ir-spi@0` 挂 `qupv3_se10_spi`（`888000.spi`）；`sc96231@0x38` 挂 `qupv3_se8_i2c`（`880000.i2c`） | ⏳ 待 Stage 6 |
 
 ---
@@ -93,7 +93,7 @@
 
 ### 4.1 ABL + Gunyah + DTBO 隔离契约
 
-1. **Gunyah 契约与离线隔离**：实机 `/sys/firmware/fdt` 确认 Gunyah 运行时向 `/soc/timer` 注入 `always-on`，且原厂 DTBO 的 `/__fixups__` 中不含 `arch_timer`。项目已落地 [work/tools/prepare-boot-dtb-yupei.py](../work/tools/prepare-boot-dtb-yupei.py)，将原厂 DTBO 全部 `__fixups__` 重定向到 `status = "disabled"` 的隔离节点，同时显式导出 `arch_timer -> /timer`，经 `ufdt_apply_overlay` 离线验证 0 硬件节点污染，且已在 Stage 1–4b 全程实机稳定运行。
+1. **Gunyah 契约与离线隔离**：实机 `/sys/firmware/fdt` 确认 Gunyah 运行时向 `/soc/timer` 注入 `always-on`，且原厂 DTBO 的 `/__fixups__` 中不含 `arch_timer`。项目已落地 [tools/prepare-boot-dtb-yupei.py](../tools/prepare-boot-dtb-yupei.py)，将原厂 DTBO 全部 `__fixups__` 重定向到 `status = "disabled"` 的隔离节点，同时显式导出 `arch_timer -> /timer`，经 `ufdt_apply_overlay` 离线验证 0 硬件节点污染，且已在 Stage 1–4b 全程实机稳定运行。
 2. **⚠️ DTBO 版本一致性红线**：
    工作区存有两份不同 HyperOS 版本的 `yupei` DTBO：
    - **OS4.0.12.0 线刷包内** `yupei_images_OS4.0.12.0.XPZCNXM_17.0/images/dtbo.img`（已提取至 `work/stock-dt/yupei-dtbo-os4.0.12.0.dtbo`）：Entry[0] 大小 `637,542` 字节，SHA-256 前缀 `afda920a3562a8bc`，`/__fixups__` 共 **145** 个（含 `L15B`，不含 `L18B`/`adsp_loader`）。**本机 A 槽当前实测匹配此版本**。

@@ -1,9 +1,9 @@
 # 小米平板 8（`yupei` / SM8735P）主线 Linux + Ubuntu 26.04 移植工程规划与进度总览
 
-> **文档状态**：✅ 已同步至 **Stage 5a / 5a+ / 5b / 5c 全栈实机验收基线**（蓝牙 + 集成式 WCN7750 Wi-Fi `wlan0` 真实三频段扫描 + AudioReach/DMIC/4× SIA9187 音频 + `s2idle`/可选 80% 保护/TI `bq25960` 快充全部通过）  
+> **文档状态**：✅ 已同步至 **Stage 6C-1 原生双摄像头实机验收基线**（在 Stage 6B Skyward 双系统持久化落盘全栈基础上，已完成 `camcc-sm8735`/`cambistmclkcc-sm8735` + Titan 975 CAMSS + 前置 OV08D10 / 后置 OV13B10 + CN3927V 对焦马达 + `libcamera 0.7.0` SoftISP / PipeWire 实机点亮与收尾）  
 > **目标机型**：小米平板 8（`yupei` / P82，型号 `25097RP43C`，SoC **Qualcomm SM8735P / TunaP**，`msm-id=0x2b6`，`soc_id=694`，`miboard-id=0xa`）  
-> **当前代码基线**：`~/yupei-work/linux-yupei` 分支 `yupei/stage5-wifi`（commit `cb90805f7`，内核 `Linux 7.4-rc2`，基于 `yupei/stage5` @ `ef55ccbfc`）  
-> **安全红线**：截至 Stage 4b 验收及整个 Stage 5 开发周期，全部实机验证均仅采用 `fastboot boot` 纯内存启动且保持 `ufs@1d84000` 为 `disabled`（仅 Stage 2a 经独立只读诊断 DTS 探盘一次），**零分区写入、零改写 A/B 槽、`dtbo` 或 `vbmeta`**；持久化双系统落盘统一安排在 Stage 6 完整备份后执行。
+> **当前代码基线**：`~/yupei-work/linux-yupei` 分支 `yupei/stage6`（commit `b24a962f1`，内核 `Linux 7.4-rc2-yupei+`，含 Stage 6B 持久化 UFS / LPASS 修复与 Stage 6C-1 全套摄像头驱动及 `CONFIG_DMABUF_HEAPS_SYSTEM=y`）  
+> **安全红线**：纯 RAM 验证阶段（Stage 1–6A）全程保持 `sm8735-xiaomi-yupei.dts` 中 `ufs@1d84000` 为 `disabled`；Stage 6B 持久化双系统通过独立 `sm8735-xiaomi-yupei-persistent.dts` 启用 UFS，在完成全 6 LUN GPT + 21 分区双端 SHA-256 离线备份后，仅通过 Skyward 刷入 `recovery_a` 并对单 A 槽 3 分区（`boot_a`/`init_boot_a`/`vendor_boot_a`）执行原子轮换，**全程零改写 GPT、`_b` 槽、`dtbo`、`vbmeta`、`super` 与 `persist`**。
 
 ### 工程文档导航目录
 
@@ -15,7 +15,9 @@
 | [stage3b-adsp-power-sensors-spec.md](stage3b-adsp-power-sensors-spec.md) | Stage 3b ADSP、PMIC GLINK/UCSI、4nm QMP v6 USB3/DP PHY、`xiaomi_qbg` 单电芯遥测与 FastRPC | ✅ 内核已验收 |
 | [stage4-gpu-video-spec.md](stage4-gpu-video-spec.md) | Stage 4a Adreno 825 GPU / GMU 修复 / Iris VPU 3.3 + Stage 4b Mesa 26.2.6 与 144 Hz 硬件桌面 | ✅ 已实机验收 |
 | [stage5-connectivity-audio-power-spec.md](stage5-connectivity-audio-power-spec.md) | Stage 5a 蓝牙与 WPSS/Wi-Fi、5b AudioReach/DMIC/4× SIA9187、5c `bq25960` 45W 快充与 `s2idle` | ✅ 5a/5b/5c 已实机验收 |
-| [stage6-wifi-peripherals-dualboot-spec.md](stage6-wifi-peripherals-dualboot-spec.md) | Stage 5a+ 集成式 WCN7750 `ath12k` Hybrid-AHB Wi-Fi 实机验收 + Stage 6 外设与双系统落盘规格 | ✅ 5a+ Wi-Fi 已实机验收，Stage 6 待启动 |
+| [stage5a+6-wifi-peripherals-dualboot-spec.md](stage5a+6-wifi-peripherals-dualboot-spec.md) | Stage 5a+ 集成式 WCN7750 `ath12k` Hybrid-AHB Wi-Fi + Stage 6A 红外/笔充/SSC 传感器/Wi-Fi+BT 共存实机验收 + Stage 6B 备选 GPT 拆分方案 | ✅ 5a+ 与 6A 已实机验收 |
+| [stage6b-skyward-dualboot-spec.md](stage6b-skyward-dualboot-spec.md) | **Stage 6B 主方案**：Skyward 路线 1（不动 GPT + 单 A 槽 3 分区轮换 + `userdata` Pinned Extents / `/skyward/map`）完整工程规格与实机排障 | ✅ 6B-1~6B-4 全部实机验收 |
+| [stage6c-camera-spec.md](stage6c-camera-spec.md) | **Stage 6C-1 原生双摄像头**：`camcc`/`cambistmclkcc` + Titan 975 CAMSS + OV08D10/OV13B10（`0x10`）/CN3927V + `libcamera` SoftISP / PipeWire | ✅ 6C-1 已实机验收 |
 
 ---
 
@@ -34,8 +36,11 @@
 | **Stage 5a** | ✅ 已实机验收 | `yupei/stage5` (`cc596a6a8`) | 共享 `gpi_dma2`/`qupv3_2` 底座 + `pm8550vs@6` + `QCA_WCN7750`（`ornbtfw10.mbn` + `ornnv10.bin` 3 Mbps 零报错，BT 6.0 / `0x8441`，3 秒 BLE 扫描收 297 广播 / 42 设备）+ `remoteproc_wpss` `running`（122 ms 零 crash，QRTR 枚举 `WLFW 0x45` 且 `IND_REGISTER` 成功）（[stage5-connectivity-audio-power-spec.md](stage5-connectivity-audio-power-spec.md)） |
 | **Stage 5b** | ✅ 已实机验收 | `yupei/stage5` (`79250f6be`) | ADSP AudioReach（`q6apm`/`q6prm`/`lpass_tlmm`/`lpass_vamacro`）+ 3 对 LPI DMIC（AP `gpio152` 使能）实录通过 + 离线解包 `sipa.bin`/`Mi_acdb_cal.acdb` + 硅片标定 `snd-soc-sia91xx.c` 四重硬保护（`0x14=0x2bc8` / `0x19=0x2448` / `0x1b` `0.0625 dB/步` 默认 `-14.75 dB` 硬顶 `-12.75 dB`）+ `PRIMARY_TDM_RX_0` 4 声道低电平声学闭环（SNR `+59.6 dB`、4 路独立隔离 `+29.5..+50.9 dB`、0 故障中断、5 轮全双工零 XRUN）（[stage5-connectivity-audio-power-spec.md](stage5-connectivity-audio-power-spec.md)） |
 | **Stage 5c** | ✅ 已实机验收 | `yupei/stage5` (`e84c7cb36`) | PSCI OSI 层次电源域（`cpu_pd0..7` + `cluster_pd` + `apps_rsc`）+ `/dev/rtc0` + `pmic_pwrkey`/`pmic_resin`/`SW_LID`（`EV_ACT_DEASSERTED`）+ `panel` follower + `xiaomi_qbg.c` 白名单控制面（默认 100% / 可选 80% / `inhibit-charge` / 9V PD & PPS 协同）+ TI `bq25960@65`（`DEV_INFO=0x00`，全保护寄存器 100% 匹配原厂 DTBO、单电池零污染、硬件看门狗 + `GPIO190` 急停 + PM `.prepare()` 停泵）+ 含/去 `clk_ignore_unused pd_ignore_unused` 均 2/2 轮 `s2idle` 零告警闭环；同步固化 `prepare-ubuntu-yupei` `/tmp/.X11-unix` 权限（[stage5-connectivity-audio-power-spec.md](stage5-connectivity-audio-power-spec.md)） |
-| **Stage 5a+** | ✅ 已实机验收 | `yupei/stage5-wifi` (`cb90805f7`) | 集成式 WCN7750 `ath12k` Hybrid-AHB 驱动 + `wifi@17110040` DTS（`RPMH_RF_CLK1` + `wcn_sw_ctrl` + `GICD_SETSPI_NSR` `ep_base_data=800` + 512 KiB 窗口 + QMI `DEVICE_INFO`/`QDSS`/`FW_INIT_DONE` + 修复 `ddr_range` `ei_array`）；纯 RAM 通过 Level 1–3：`phy0`/`wlan0` 注册并实测扫描 13 AP（2.4G: 6 / 5G: 7，RSSI `-85.0..-43.0 dBm`），0 WPSS crash / 0 SMMU fault（[stage6-wifi-peripherals-dualboot-spec.md](stage6-wifi-peripherals-dualboot-spec.md)） |
-| **Stage 6** | ⏳ 待规划实施 | — | 持久化双系统落盘（A 槽三镜像组 + 分区备份）、SSC 传感器用户态、摄像头（OV13B10/OV08D10）、红外/笔充、GunyahVM / Waydroid 与发布工具链 |
+| **Stage 5a+** | ✅ 已实机验收 | `yupei/stage5-wifi` (`cb90805f7`) | 集成式 WCN7750 `ath12k` Hybrid-AHB 驱动 + `wifi@17110040` DTS（`RPMH_RF_CLK1` + `wcn_sw_ctrl` + `GICD_SETSPI_NSR` `ep_base_data=800` + 512 KiB 窗口 + QMI `DEVICE_INFO`/`QDSS`/`FW_INIT_DONE` + 修复 `ddr_range` `ei_array`）；纯 RAM 通过 Level 1–3：`phy0`/`wlan0` 注册并实测扫描 13 AP（2.4G: 6 / 5G: 7，RSSI `-85.0..-43.0 dBm`），0 WPSS crash / 0 SMMU fault（[stage5a+6-wifi-peripherals-dualboot-spec.md](stage5a+6-wifi-peripherals-dualboot-spec.md)） |
+| **Stage 6A** | ✅ 已实机验收 | `yupei/stage6` (`c82e4371b`) | 红外发射（`spi10@888000` `ir-spi`，`/dev/lirc0` 38 kHz NEC 发送 OK）+ 手写笔无线充（`i2c8@880000` `sc96231@38` `firmware 0x7`，与 `gpio-keys` 共享 `GPIO134` 零冲突）+ WCN7750 Wi-Fi+BT 并发共存（`gpio80` `wcn_sw_ctrl` HOG 修复，`hci0` + `wlan0` 同启零错误）+ ADSP SSC 传感器 ARM64 `.deb`（`yupei-sensors` + `yupei-iio-sensor-proxy`）及纯 RAM 实测 4 传感器实时出数（`lsm6dso` 加速度/陀螺仪 + `qmc6308` 磁力计 + `stk3bcx` 光感，核准 `ACCEL_MOUNT_MATRIX`，0 ADSP crash / 0 SMMU fault）（[stage5a+6-wifi-peripherals-dualboot-spec.md](stage5a+6-wifi-peripherals-dualboot-spec.md)） |
+| **Stage 6B** | ✅ 已实机验收 | `yupei/stage6` (`39a38344e`) | **Skyward 路线 1 双系统持久化落盘**：全 6 LUN GPT + 21 分区离线备份 + `recovery_a` 刷入 Skyward（3 分区轮换 + AVB footer 保留）+ 100 GiB Ubuntu 26.04 原生冷启 + 模块化内核 + 根治 SM8735P LPASS 下电 ADSP watchdog（`CLK_IS_CRITICAL`，冷启与 `s2idle` 唤醒后声卡/扬声器/麦克风全在线）+ 关机提速/电源键休眠/GDM 防亮度自跳/固定 MAC 固化（[stage6b-skyward-dualboot-spec.md](stage6b-skyward-dualboot-spec.md)） |
+| **Stage 6C-1** | ✅ 已实机验收 | `yupei/stage6` (`b24a962f1`) | **原生双摄像头**：`camcc-sm8735` + `cambistmclkcc-sm8735` + Titan 975 CAMSS + CCI 上拉修复 + 前置 OV08D10（`0x10`）/ 后置 OV13B10（`0x10`）+ CN3927V 对焦马达；双摄 MIPI RAW10 抓图 0 SMMU fault，`libcamera 0.7.0` SoftISP + `system_heap` + PipeWire / GNOME Snapshot 实机可用（[stage6c-camera-spec.md](stage6c-camera-spec.md)） |
+| **Stage 6C-2** | ⏸️ 待推进 | — | GunyahVM / Waydroid 进阶生态 |
 
 ---
 
@@ -52,17 +57,17 @@
 | **Wi-Fi（集成式 WCN7750 + WPSS + Hybrid-AHB）** | 上游 `ath12k` 原生无移动端 Hybrid-AHB 支持；已独立实现 `ATH12K_HW_WCN7750_HW10` 传输层、QMI `DEVICE_INFO`/QDSS 下发与主线 `ddr_range` `ei_array` 修复 | ✅ **已攻克（Stage 5a+ 实机通过：`phy0`/`wlan0` 注册 + 实测扫描 13 AP，0 WPSS crash / 0 SMMU fault）** |
 | **音频（ADSP AudioReach + DMIC + 4 × SIA9187 功放）** | 无外置 Codec；DMIC 需 AP `gpio152` 使能；已新增带四重防烧喇叭硬保护的 `snd-soc-sia91xx.c`、`sc8280xp.c`（`xiaomi,yupei-sndcard`、`PRIMARY_TDM_RX_0`）与 `Xiaomi-Pad-8.m4` / UCM2 | ✅ **已攻克（Stage 5b 实机通过：3 对 DMIC + 4 声道闭环 SNR `+59.6 dB` / 0 故障中断）** |
 | **TI `bq25960` 45W 快充与 `s2idle` 深度休眠** | 已补齐 `cluster_pd`/`apps_rsc`、`pmk8550_rtc`、唤醒源、`xiaomi_qbg.c` 白名单控制面（默认 100%/可选 80% + 9V PD/PPS 协同）及修补 `bq25980_charger.c` 全部缺陷（实机 `0x65` `DEV_INFO=0x00`，`0x3f` NACK 未挂载） | ✅ **已攻克（Stage 5c 实机通过：全栈 2 轮 `s2idle` 零告警、含/去 `clk_ignore_unused` 均稳定）**；待人工配合复核拔线深度掉电与 45W PPS 实充功率 |
-| **摄像头（OV13B10 + CN3927V / OV08D10）与红外/笔充** | 需独立移植 `camcc-sm8735` 与对应传感器驱动 | 🟡 **低优先级**：归入 Stage 6 |
+| **摄像头（OV13B10 + CN3927V / OV08D10）与红外/笔充** | 已完成 `camcc-sm8735`、`cambistmclkcc-sm8735`、Titan 975 CAMSS（`qcom,sm8735-camss`）及双摄 `0x10` 实机调通，接入 `libcamera 0.7.0` SoftISP + PipeWire | ✅ **已攻克（Stage 6A + 6C-1 实机通过）** |
 
 ---
 
 ## 二、主机开发环境与目录规划
 
-沿用 8 Pro 项目的解耦实践：内核与 Mesa 交叉编译均在 **WSL2 Ubuntu（ext4 文件系统 `~/yupei-work/`）** 完成，工程文档、离线工具与各阶段验收产物（补丁、日志、RAM 镜像）归档至 Windows 工作区 `e:\xiaomi-pad8-linux\`：
+沿用 8 Pro 项目的解耦实践：内核与 Mesa 交叉编译均在 **WSL2 Ubuntu（ext4 文件系统 `~/yupei-work/`）** 完成，工程文档、离线工具与各阶段验收产物（补丁、日志、RAM 镜像）归档至 Windows 工作区 `<REPO_ROOT>/`：
 
-- `e:\xiaomi-pad8-linux\docs\`：全阶段工程基线、技术规格与排障记录（**严格脱敏，零隐私信息**）。
-- `e:\xiaomi-pad8-linux\work\stage*-out\`：各阶段可复现补丁（`yupei-stage*.patch`、`yupei-adreno825.patch`）、交叉构建脚本与实机验收日志。
-- `e:\xiaomi-pad8-linux\work\private-firmware\`（**严格不入库**）：从本机与原厂包只读提取的 ADSP/GPU/VPU/触控/键盘/蓝牙/WPSS/传感器私有固件与本机标定文件。
+- `docs/`：全阶段工程基线、技术规格与排障记录（**严格脱敏，零隐私信息**）。
+- `patches/` 与 `tools/`：各阶段可复现补丁（`yupei-stage*.patch`、`yupei-adreno825.patch`）、交叉构建脚本与实机验收日志。
+- `<WORKDIR>/firmware/`（**严格不入库**）：从本机与原厂包只读提取的 ADSP/GPU/VPU/触控/键盘/蓝牙/WPSS/传感器私有固件与本机标定文件。
 - `~/yupei-work/linux-yupei`：基于 `yzddmr6/linux-sm8750`（Linux `7.4-rc2`，commit `e87020348`）按阶段维护的清洁提交树（`yupei/stage1` → `yupei/stage2` → `yupei/stage3` → `yupei/stage4` → `yupei/stage5`）。
 
 ---
@@ -72,7 +77,7 @@
 ### Stage 0：离线工程准备与 DTBO 隔离验证（✅ 已完成）
 - 配齐 WSL2 ARM64 交叉编译链、`dtc`、`python3-libfdt`、AOSP `mkbootimg`、`ufdt_apply_overlay` 与 BusyBox ARM64 静态二进制。
 - 从原厂 `vendor_boot.img` 解出 `TunaP`（`0x2b6`）Base DTB，从 `OS4.0.12.0` 与历史 `20261030` 分别解出 DTBO 并建立对照清单。
-- 落地 [work/tools/prepare-boot-dtb-yupei.py](../work/tools/prepare-boot-dtb-yupei.py)，完成离线 DTBO 隔离与 `arch_timer` 导出校验。
+- 落地 [tools/prepare-boot-dtb-yupei.py](../tools/prepare-boot-dtb-yupei.py)，完成离线 DTBO 隔离与 `arch_timer` 导出校验。
 
 ### Stage 1：首次点亮主线 Linux（✅ 已实机验收，`yupei/stage1` @ `2e1606a92`）
 - 新增 `gcc-sm8735.c`、`tcsrcc-sm8735.c`、`pinctrl-sm8735.c`、`clk-rpmh` / `rpmhpd` 适配及最小版 `sm8735.dtsi` / `sm8735-xiaomi-yupei.dts`。
@@ -96,11 +101,13 @@
 1. **Stage 5a（✅ 已实机验收，`yupei/stage5` @ `cc596a6a8`）**：落位共享 `gpi_dma2`/`qupv3_2` 底座、`pm8550vs@6` 及 5 路物理供电轨，补齐 `btqca`/`hci_qca` `QCA_WCN7750`（`ornbtfw10.mbn` + `ornnv10.bin`）并实机通过 BT 6.0 / 3 秒 BLE 扫描（297 广播 / 42 设备）；同步拉起 `remoteproc_wpss`（`running` 零 crash）并经 QRTR 枚举 `WLFW (0x45)` 完成 QMI `IND_REGISTER` 探活。
 2. **Stage 5b（✅ 已实机验收，`yupei/stage5` @ `79250f6be`）**：打通 ADSP AudioReach（`q6apm`/`q6prm`/`lpass_tlmm`/`lpass_vamacro`）与 3 对 LPI DMIC（AP `tlmm gpio152` 使能）纯录音；离线解包 `sipa.bin` / `Mi_acdb_cal.acdb` 并结合硅片标定精确锁定 4 通道 TDM 槽位（`0x15`）、Receiver `-6 dB` 模式（`0x14`）、Boost 封顶（`0x18`/`0x19`/`0x1c`）与 `0.0625 dB/步` 硬件数字音量（`0x1b`）；合入带四重防烧喇叭保护的 `snd-soc-sia91xx.c`、`xiaomi,yupei-sndcard` 与 `Xiaomi-Pad-8-tplg.bin` / UCM2 / PipeWire 配置，实机通过 4 声道及单声道低电平闭环声学验证与 5 轮全双工稳定性测试（0 故障中断、0 XRUN）。
 3. **Stage 5c（✅ 已实机验收，`yupei/stage5` @ `e84c7cb36`）**：补齐 PSCI OSI 层次电源域（`cpu_pd0..7` + `cluster_pd` + `apps_rsc`）、`/dev/rtc0` 与全套唤醒源（`pmic_pwrkey`/`pmic_resin`/霍尔 `GPIO134` `EV_ACT_DEASSERTED`/`panel` follower）；在 `xiaomi_qbg.c` 实现严格白名单写接口（默认 100% 充满 / 可选 80% 电池保护 / `inhibit-charge` / 9V PD & PPS 协同，绝不关 JEITA）；修补 `bq25980_charger.c` 全部缺陷并在 `i2c11` 仅挂载 `bq25960@65`（实机 `DEV_INFO=0x00`、`0x3f` NACK、全保护寄存器 100% 吻合 Pad 8 DTBO、单一电池零污染、PM `.prepare()` 根治休眠竞态），含/去 `clk_ignore_unused pd_ignore_unused` 均 2/2 轮 `s2idle` 零告警闭环，同步固化 `prepare-ubuntu-yupei` `/tmp/.X11-unix` 权限。
-4. **Stage 5a+（✅ 已实机验收，`yupei/stage5-wifi` @ `cb90805f7`）**：新增 `wifi@17110040` DTS（`05c2b8adf`）与 `ath12k` 集成式 WCN7750 Hybrid-AHB 驱动（`cb90805f7`，8 文件 +898/-29 行），攻克 `qdss_trace_config_perf_v1.cfg`（`0x0044`）触发 `FW_INIT_DONE_IND`、`HOST_CAP` `ddr_range` `ei_array` 缺陷、`GICD_SETSPI_NSR` `ep_base_data=800` 与 512 KiB 窗口映射，纯 RAM 全通过 Level 1–3（`phy0`/`wlan0` 注册 + 实测扫描 13 AP，0 WPSS crash / 0 SMMU fault）。详见 [stage6-wifi-peripherals-dualboot-spec.md](stage6-wifi-peripherals-dualboot-spec.md)。
+4. **Stage 5a+（✅ 已实机验收，`yupei/stage5-wifi` @ `cb90805f7`）**：新增 `wifi@17110040` DTS（`05c2b8adf`）与 `ath12k` 集成式 WCN7750 Hybrid-AHB 驱动（`cb90805f7`，8 文件 +898/-29 行），攻克 `qdss_trace_config_perf_v1.cfg`（`0x0044`）触发 `FW_INIT_DONE_IND`、`HOST_CAP` `ddr_range` `ei_array` 缺陷、`GICD_SETSPI_NSR` `ep_base_data=800` 与 512 KiB 窗口映射，纯 RAM 全通过 Level 1–3（`phy0`/`wlan0` 注册 + 实测扫描 13 AP，0 WPSS crash / 0 SMMU fault）。详见 [stage5a+6-wifi-peripherals-dualboot-spec.md](stage5a+6-wifi-peripherals-dualboot-spec.md)。
 
-### Stage 6：双系统持久化落盘与进阶生态完善（⏳ 待规划实施）
-- 完整备份全部非 `userdata` 分区与各 LUN 原始 GPT 并校验 SHA-256；适配 8 Pro 的 A 槽 v4 三镜像组与双系统切换体系，落盘 Ubuntu 26.04 ARM64（固化 `/etc/tmpfiles.d/x11-yupei.conf`、Mesa 26.2.6 宿主同名 `.deb`、NT36532E 触控/手写笔与 WN8030 键盘认证、SSC 传感器 `hexagonrpcd`/`libssc`/`iio-sensor-proxy`）。
-- 补齐摄像头（`camcc-sm8735` + OV13B10/CN3927V/OV08D10）、红外发射（`ir-spi@888000`）、手写笔无线充（`sc96231@880000`）、GunyahVM / Waydroid 与自检/发布工具链。
+### Stage 6：双系统持久化落盘与进阶生态完善（6A / 6B / 6C-1 已实机验收，6C-2 待推进）
+- **Stage 6A（✅ 已实机验收，`yupei/stage6` @ `c82e4371b`）**：完成红外发射（`ir-spi@888000`）、手写笔无线充（`sc96231@880000`）、WCN7750 Wi-Fi+BT 并发共存及 ADSP SSC 传感器（`yupei-sensors` + `yupei-iio-sensor-proxy`）纯 RAM 实机验收（详见 [stage5a+6-wifi-peripherals-dualboot-spec.md](stage5a+6-wifi-peripherals-dualboot-spec.md)）。
+- **Stage 6B（✅ 已实机验收，`yupei/stage6` @ `39a38344e`）**：完成全量 6 LUN GPT + 21 分区双端 SHA-256 备份，采用 **Skyward 路线 1（零 GPT 修改 + 单 A 槽 3 分区轮换 + `userdata` Pinned Extents / `/skyward/map`）** 落盘 100 GiB Ubuntu 26.04 ARM64 桌面；攻克 SM8735P Boot Image v4 AVB 校验、模块化固件加载与 LPASS 下电 ADSP watchdog（`CLK_IS_CRITICAL`），实现冷启与 `s2idle` 休眠唤醒全栈稳定运行（详见 [stage6b-skyward-dualboot-spec.md](stage6b-skyward-dualboot-spec.md)）。
+- **Stage 6C-1（✅ 已实机验收，`yupei/stage6` @ `b24a962f1`）**：完成 `camcc-sm8735`、`cambistmclkcc-sm8735`、`qcom,sm8735-camss`（Titan 975）与前后双摄（OV08D10 / OV13B10 真实地址 `0x10` + CN3927V 对焦马达）移植，通过内建 `CONFIG_DMABUF_HEAPS_SYSTEM=y` + `libcamera 0.7.0` SoftISP + PipeWire 在 GNOME Snapshot 实机可用（详见 [stage6c-camera-spec.md](stage6c-camera-spec.md)）。
+- **Stage 6C-2（⏸️ 待推进）**：GunyahVM / Waydroid 等进阶应用生态。
 
 ---
 
@@ -113,6 +120,8 @@
 4. **纯 RAM 与持久化镜像的 `/tmp/.X11-unix` 属主坑**：所有 Ubuntu 26.04 根镜像与 RAM Overlay 必须通过 `/etc/tmpfiles.d/x11-yupei.conf` 预确保 `/tmp/.X11-unix` 为 `1777 root:root`，否则 `gnome-initial-setup`（UID `60578`）交接给新建用户时会因 XWayland 权限校验失败而退回空白向导会话。
 5. **纯 RAM 零写入纪律**：在 Stage 5 全部完成前，主板级 DTS `sm8735-xiaomi-yupei.dts` 始终保持 `&ufs_mem_hc` / `&ufs_mem_phy` 禁用，每次实机测试均确认 `UFS_DISABLED_CONFIRMED`。
 
-### 4.2 下一阶段（Stage 6）直接入口
-- 完整技术方案与双系统落盘前置铁律已固化于 **[stage6-wifi-peripherals-dualboot-spec.md](stage6-wifi-peripherals-dualboot-spec.md)**。
-- 实施进度：Stage 1–5（含 Stage 5a 蓝牙、Stage 5a+ 集成式 WCN7750 Wi-Fi、Stage 5b 音频、Stage 5c 快充与 `s2idle`）已全部实机纯 RAM 验收通过，下一阶段进入 **Stage 6（进阶外设与双系统持久化落盘）**。
+### 4.2 当前里程碑与后续入口
+- **Stage 6C-1 原生双摄像头规格与排障实录**：**[stage6c-camera-spec.md](stage6c-camera-spec.md)**（✅ 已实机验收通过）。
+- **Stage 6B 落盘规格与排障实录**：**[stage6b-skyward-dualboot-spec.md](stage6b-skyward-dualboot-spec.md)**（✅ 6B-1~6B-4 全部实机验收通过）。
+- **Stage 5a+ / 6A 验收与 6B 备选 GPT 方案**：**[stage5a+6-wifi-peripherals-dualboot-spec.md](stage5a+6-wifi-peripherals-dualboot-spec.md)**。
+- 实施进度：Stage 1–5 + Stage 5a+ Wi-Fi + Stage 6A + Stage 6B 双系统持久化落盘 + **Stage 6C-1 原生双摄像头**已全部实机验收通过；下一阶段按需推进 **Stage 6C-2（Waydroid / GunyahVM 生态完善与日常体验打磨）**。

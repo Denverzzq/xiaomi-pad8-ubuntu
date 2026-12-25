@@ -1,8 +1,8 @@
 From 7b986397773c9c30d86c267a190713ed00866cce Mon Sep 17 00:00:00 2001
 From: yupei-dev <yupei-dev@localhost>
 Date: Sun, 20 Dec 2026 20:30:30 +0800
-Subject: [PATCH] arm64: qcom: SM8735 (yupei) Stage 2a - icc-sm8735, pmxr2230,
- SMMU/ITS, UFS 4.0 MCQ, QUPv3, KTZ8866, NT36532E, WN8030, keys
+Subject: [PATCH 02/23] arm64: qcom: SM8735 (yupei) Stage 2a - icc-sm8735,
+ pmxr2230, SMMU/ITS, UFS 4.0 MCQ, QUPv3, KTZ8866, NT36532E, WN8030, keys
 
 ---
  arch/arm64/boot/dts/qcom/Makefile             |    1 +

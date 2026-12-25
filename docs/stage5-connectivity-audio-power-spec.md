@@ -167,9 +167,9 @@ d /tmp/.X11-unix 1777 root root -
 
 - **验证方式**：纯内存 `fastboot boot`（`boot-yupei-stage5a-wireless-ram.img`），全程 `ufs@1d84000` 保持 `disabled`（实机日志确认 `UFS_DISABLED_CONFIRMED`），零分区写入。
 - **产物归档**：
-  - 脱敏内核补丁：[yupei-stage5a-kernel.patch](../work/stage5-out/yupei-stage5a-kernel.patch)（commit `cc596a6a8`）
-  - 脱敏实机捕获日志：[stage5a-wireless-capture.txt](../work/stage5-out/stage5a-wireless-capture.txt)
-  - 静态探活工具源码：[stage5a_bt_qrtr_probe.c](../work/stage5-out/stage5a_bt_qrtr_probe.c)
+  - 脱敏内核补丁：[0006-arm64-qcom-SM8735-yupei-Stage-5a-QUPv3_2-WCN7750-BT-.patch](../patches/kernel/0006-arm64-qcom-SM8735-yupei-Stage-5a-QUPv3_2-WCN7750-BT-.patch)（commit `cc596a6a8`）
+  - 脱敏实机捕获日志：`stage5a-wireless-capture.txt`（实机脱敏验收摘要见上文）
+  - 静态探活工具源码：`stage5a_bt_qrtr_probe.c`（Stage 5a 诊断探针）
 
 ### 6.1 共享底座与外设落位验证
 
@@ -214,11 +214,11 @@ d /tmp/.X11-unix 1777 root root -
 
 - **验证方式**：全程纯内存 `fastboot boot`（先后验证 `boot-yupei-stage5b1-dmic-ram.img` 与 `boot-yupei-stage5b3-audio-ram.img`），全程 `ufs@1d84000` 保持 `disabled`（实机日志确认 `UFS_DISABLED_CONFIRMED`），零分区写入。
 - **产物归档**：
-  - 脱敏内核补丁：[yupei-stage5b-kernel.patch](../work/stage5-out/yupei-stage5b-kernel.patch)（commit `79250f6be`）
-  - 脱敏实机验收日志：[stage5b-audio-capture.txt](../work/stage5-out/stage5b-audio-capture.txt)
-  - 离线固件解析脚本：[parse_sipa_bin.py](../work/stage5-out/parse_sipa_bin.py)
-  - 音频诊断与静音探针源码：[stage5b_audio_diag.c](../work/stage5-out/stage5b_audio_diag.c)
-  - 拓扑与用户态配置：[work/stage5-out/audio/](../work/stage5-out/audio/)（含 `Xiaomi-Pad-8.m4`、`Xiaomi-Pad-8-tplg.bin`、`ucm2/Qualcomm/sm8735/Xiaomi-Pad-8/{Xiaomi-Pad-8,HiFi}.conf`、`ucm2/conf.d/sm8735/Xiaomi-Pad-8.conf`、`pipewire-4ch-upmix.conf`）
+  - 脱敏内核补丁：[0007-arm64-qcom-SM8735-yupei-Stage-5b-AudioReach-LPI-DMIC.patch](../patches/kernel/0007-arm64-qcom-SM8735-yupei-Stage-5b-AudioReach-LPI-DMIC.patch)（commit `79250f6be`）
+  - 脱敏实机验收日志：`stage5b-audio-capture.txt`（实机脱敏验收摘要见上文）
+  - 离线固件解析脚本：`parse_sipa_bin.py`（离线固件解析记录见上文）
+  - 音频诊断与静音探针源码：`stage5b_audio_diag.c`（Stage 5b 声学诊断探针）
+  - 拓扑与用户态配置：[audio/](../audio/)（含 `Xiaomi-Pad-8.m4`、`Xiaomi-Pad-8-tplg.bin`、`ucm2/Qualcomm/sm8735/Xiaomi-Pad-8/{Xiaomi-Pad-8,HiFi}.conf`、`ucm2/conf.d/sm8735/Xiaomi-Pad-8.conf`、`pipewire-4ch-upmix.conf`）
 
 ### 7.1 `sipa.bin`、`Mi_acdb_cal.acdb` 离线解析与 SIA9187 实机标定
 
@@ -290,10 +290,10 @@ d /tmp/.X11-unix 1777 root root -
 
 - **验证方式**：全程纯内存 `fastboot boot`（依次验证 `boot-yupei-stage5c1-s2idle-ram.img`、`boot-yupei-stage5c3-bq25960-ram.img` 与去 `clk_ignore_unused pd_ignore_unused` 对比镜像 `boot-yupei-stage5c3-noignore-ram.img`），全程 `ufs@1d84000` 保持 `disabled`（实机日志确认 `UFS_DISABLED_CONFIRMED`），零分区写入。
 - **产物归档**：
-  - 脱敏内核补丁：[yupei-stage5c-kernel.patch](../work/stage5-out/yupei-stage5c-kernel.patch)（包含 `e84c7cb36` + 实测快充控制面修复 `2cd3a275d`）
-  - 脱敏实机验收日志：[stage5c-power-suspend-capture.txt](../work/stage5-out/stage5c-power-suspend-capture.txt)
-  - 静态只读探针与休眠诊断工具：[stage5c_power_diag.c](../work/stage5-out/stage5c_power_diag.c)
-  - RAM 打包脚本：[pack_stage5c1.sh](../work/stage5-out/pack_stage5c1.sh)、[pack_stage5c3.sh](../work/stage5-out/pack_stage5c3.sh)
+  - 脱敏内核补丁：[0008-arm64-qcom-SM8735-yupei-Stage-5c-s2idle-wakeup-sourc.patch](../patches/kernel/0008-arm64-qcom-SM8735-yupei-Stage-5c-s2idle-wakeup-sourc.patch)（包含 `e84c7cb36` + 实测快充控制面修复 `2cd3a275d`）
+  - 脱敏实机验收日志：`stage5c-power-suspend-capture.txt`（实机脱敏验收摘要见上文）
+  - 静态只读探针与休眠诊断工具：`stage5c_power_diag.c`（Stage 5c 只读电源诊断探针）
+  - RAM 打包脚本：[tools/build-kernel.sh](../tools/build-kernel.sh)
   - Stage 4b 遗留项固化：已同步更新 `~/yupei-work/out/stage4b-ubuntu/prepare-ubuntu-yupei`，写入 `/etc/tmpfiles.d/x11-yupei.conf`（`d /tmp/.X11-unix 1777 root root -`）并预创建 `1777` `/newroot/tmp/.X11-unix`。
 
 ### 8.1 Phase 5c-1：`s2idle` 电源域/唤醒源与 `i2c11` 严格只读硅片摸底

@@ -1,0 +1,32 @@
+From 1737475cf245daabce97c66bbe0374ef2d9847c7 Mon Sep 17 00:00:00 2001
+From: yupei-dev <yupei-dev@localhost>
+Date: Tue, 22 Dec 2026 09:02:22 +0800
+Subject: [PATCH 10/23] power: supply: xiaomi_qbg: fix SM8735P (yupei) ADSP
+ PD/PPS property IDs (+1 offset vs piano)
+
+---
+ drivers/power/supply/xiaomi_qbg.c | 8 ++++----
+ 1 file changed, 4 insertions(+), 4 deletions(-)
+
+diff --git a/drivers/power/supply/xiaomi_qbg.c b/drivers/power/supply/xiaomi_qbg.c
+index 52b1d9753..307e48d84 100644
+--- a/drivers/power/supply/xiaomi_qbg.c
++++ b/drivers/power/supply/xiaomi_qbg.c
+@@ -67,10 +67,10 @@
+ #define MCA_PROP_USB_VOLTAGE_NOW	0x20002
+ #define MCA_PROP_USB_CURRENT_NOW	0x20004
+ #define MCA_PROP_USB_REAL_TYPE		0x2000c
+-#define MCA_PROP_PD_STATE		0x2100d
+-#define MCA_PROP_PDOS			0x21011	/* struct xiaomi_qbg_pdo[7] */
+-#define MCA_PROP_PPS_SELECT		0x21017	/* u32: (mv/20)<<16 | (ma/50) */
+-#define MCA_PROP_PD_FIXED_VOLT		0x21018	/* u32 mV: 5000 or 9000 */
++#define MCA_PROP_PD_STATE		0x2100e
++#define MCA_PROP_PDOS			0x21012	/* struct xiaomi_qbg_pdo[7] */
++#define MCA_PROP_PPS_SELECT		0x21018	/* u32: (mv/20)<<16 | (ma/50) */
++#define MCA_PROP_PD_FIXED_VOLT		0x21019	/* u32 mV: 5000 or 9000 */
+ 
+ #define MCA_PD_SNK_READY		2
+ #define MCA_PD_MAX_PDOS			7
+-- 
+2.43.0
+
