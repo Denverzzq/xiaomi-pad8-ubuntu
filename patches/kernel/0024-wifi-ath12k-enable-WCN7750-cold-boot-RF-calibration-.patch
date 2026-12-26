@@ -1,0 +1,186 @@
+From 3e320ab219cd9a2e5caf13f6f6c9a9c909ad8bb5 Mon Sep 17 00:00:00 2001
+From: yupei-dev <yupei-dev@localhost>
+Date: Sat, 26 Dec 2026 13:30:53 +0800
+Subject: [PATCH] wifi: ath12k: enable WCN7750 cold-boot RF calibration and
+ user reg hints
+
+Integrated WCN7750 (SM8735P / yupei) requires cold-boot RF calibration on
+first boot so the firmware exits its 8 dBm uncalibrated TX power floor and
+reaches full 2x2 802.11ax throughput.
+
+Following the stock icnss2 protocol for WCN7750:
+- On initial FW_INIT_DONE (0x0038), request ATH12K_QMI_FIRMWARE_MODE_CALIBRATION (7).
+- On CAL_DONE_IND (0x003e), mark cal_done=1 without sending MODE_OFF (which
+  WCN7750 rejects with QMI_ERR_INVALID_OPERATION) and without rebooting WPSS.
+- Register QMI_WLFW_ICNSS_FW_READY_IND_V01 (0x0021); upon arrival, power-cycle
+  only the WCN7750 RF rails/rf_clk (via ath12k_hif_power_down(ab, true) ->
+  msleep(50) -> ath12k_hif_power_up(ab), keeping WPSS running) so the WCN7750
+  silicon resets back to PBL before WPSS transfers the Mission firmware over
+  internal CCPM MHI.
+- Ensure ath12k_ahb_remove() tears down the QMI service even on QMI_FAIL to
+  prevent use-after-free during module unload.
+- Allow user regulatory hints (iw reg set) for WCN7750 self-managed wiphy.
+
+Verified on real Xiaomi Pad 8 (yupei) hardware: 5 GHz TX power rises from
+8 dBm to 21 dBm, gateway ping drops from 6.7%-40% loss to 0% (avg 5.7 ms),
+RX MCS rises from HE-MCS 0 (8.1 Mbps) to HE-MCS 8-11 (413 Mbps 2x2), and
+sustained HTTP throughput rises from ~57 KB/s to 25.1 MB/s (~201 Mbps).
+---
+ drivers/net/wireless/ath/ath12k/ahb.c |  4 ++-
+ drivers/net/wireless/ath/ath12k/qmi.c | 50 ++++++++++++++++++++++++---
+ drivers/net/wireless/ath/ath12k/qmi.h |  1 +
+ drivers/net/wireless/ath/ath12k/reg.c |  3 +-
+ 4 files changed, 52 insertions(+), 6 deletions(-)
+
+diff --git a/drivers/net/wireless/ath/ath12k/ahb.c b/drivers/net/wireless/ath/ath12k/ahb.c
+index a02afda72..e6311e591 100644
+--- a/drivers/net/wireless/ath/ath12k/ahb.c
++++ b/drivers/net/wireless/ath/ath12k/ahb.c
+@@ -954,7 +954,7 @@ static void ath12k_ahb_hybrid_power_down(struct ath12k_base *ab,
+ {
+ 	struct ath12k_ahb *ab_ahb = ath12k_ab_to_ahb(ab);
+ 
+-	if (ab_ahb->wpss_rproc && ab_ahb->wpss_booted) {
++	if (!is_suspend && ab_ahb->wpss_rproc && ab_ahb->wpss_booted) {
+ 		rproc_shutdown(ab_ahb->wpss_rproc);
+ 		ab_ahb->wpss_booted = false;
+ 	}
+@@ -1988,6 +1988,8 @@ static void ath12k_ahb_remove(struct platform_device *pdev)
+ 	struct ath12k_base *ab = platform_get_drvdata(pdev);
+ 
+ 	if (test_bit(ATH12K_FLAG_QMI_FAIL, &ab->dev_flags)) {
++		set_bit(ATH12K_FLAG_UNREGISTERING, &ab->dev_flags);
++		ath12k_qmi_deinit_service(ab);
+ 		ath12k_hif_power_down(ab, false);
+ 		goto qmi_fail;
+ 	}
+diff --git a/drivers/net/wireless/ath/ath12k/qmi.c b/drivers/net/wireless/ath/ath12k/qmi.c
+index 6f4be1bcf..db17973e5 100644
+--- a/drivers/net/wireless/ath/ath12k/qmi.c
++++ b/drivers/net/wireless/ath/ath12k/qmi.c
+@@ -4,6 +4,7 @@
+  * Copyright (c) Qualcomm Technologies, Inc. and/or its subsidiaries.
+  */
+ 
++#include <linux/delay.h>
+ #include <linux/elf.h>
+ 
+ #include "qmi.h"
+@@ -4344,16 +4345,41 @@ static void ath12k_qmi_msg_fw_ready_cb(struct qmi_handle *qmi_hdl,
+ /* WLFW CAL_DONE_IND, shared with cnss2 and WCN7750. The optional
+  * upload length only applies to hosts persisting a calibration file.
+  */
++static void ath12k_qmi_msg_icnss_fw_ready_cb(struct qmi_handle *qmi_hdl,
++					     struct sockaddr_qrtr *sq,
++					     struct qmi_txn *txn,
++					     const void *decoded)
++{
++	struct ath12k_qmi *qmi = container_of(qmi_hdl, struct ath12k_qmi, handle);
++	struct ath12k_base *ab = qmi->ab;
++
++	ath12k_info(ab, "qmi icnss fw ready indication (0x0021) received (cal_done=%u)\n",
++		    qmi->cal_done);
++	if (ab->hw_rev == ATH12K_HW_WCN7750_HW10 && qmi->cal_done)
++		ath12k_qmi_driver_event_post(qmi, ATH12K_QMI_EVENT_FW_READY, NULL);
++}
++
+ static void ath12k_qmi_msg_cal_done_cb(struct qmi_handle *handle,
+ 				       struct sockaddr_qrtr *sq,
+ 				       struct qmi_txn *txn, const void *data)
+ {
+ 	struct ath12k_qmi *qmi = container_of(handle, struct ath12k_qmi, handle);
++	struct ath12k_base *ab = qmi->ab;
++
++	if (ab->hw_rev == ATH12K_HW_WCN7750_HW10)
++		qmi->cal_done = 1;
+ 
+ 	ath12k_qmi_driver_event_post(qmi, ATH12K_QMI_EVENT_CAL_DONE, NULL);
+ }
+ 
+ static const struct qmi_msg_handler ath12k_qmi_msg_handlers[] = {
++	{
++		.type = QMI_INDICATION,
++		.msg_id = QMI_WLFW_ICNSS_FW_READY_IND_V01,
++		.ei = qmi_wlanfw_fw_ready_ind_msg_v01_ei,
++		.decoded_size = sizeof(struct qmi_wlanfw_fw_ready_ind_msg_v01),
++		.fn = ath12k_qmi_msg_icnss_fw_ready_cb,
++	},
+ 	{
+ 		.type = QMI_INDICATION,
+ 		.msg_id = QMI_WLFW_CAL_DONE_IND_V01,
+@@ -4499,7 +4525,13 @@ static void ath12k_qmi_driver_event_work(struct work_struct *work)
+ 		case ATH12K_QMI_EVENT_CAL_DONE:
+ 			if (!qmi->cal_running)
+ 				break;
+-			ath12k_dbg(ab, ATH12K_DBG_QMI, "cold boot calibration completed\n");
++			if (ab->hw_rev == ATH12K_HW_WCN7750_HW10) {
++				ath12k_info(ab, "cold boot calibration completed, waiting for icnss fw ready\n");
++				qmi->cal_running = false;
++				qmi->cal_done = 1;
++				break;
++			}
++			ath12k_info(ab, "cold boot calibration completed, cycling radio for mission mode\n");
+ 			ret = ath12k_qmi_wlanfw_mode_send(ab, ATH12K_QMI_FIRMWARE_MODE_OFF);
+ 			if (ret < 0)
+ 				goto cal_error;
+@@ -4511,11 +4543,13 @@ static void ath12k_qmi_driver_event_work(struct work_struct *work)
+ 				goto cal_error;
+ 			break;
+ 		case ATH12K_QMI_EVENT_FW_READY:
+-			if (!qmi->cal_done && ab->hw_rev == ATH12K_HW_WCN7860_HW20 &&
+-			    of_machine_is_compatible("xiaomi,piano")) {
++			if (!qmi->cal_done &&
++			    (ab->hw_rev == ATH12K_HW_WCN7750_HW10 ||
++			     (ab->hw_rev == ATH12K_HW_WCN7860_HW20 &&
++			      of_machine_is_compatible("xiaomi,piano")))) {
+ 				if (!qmi->cal_running) {
+ 					qmi->cal_running = true;
+-					ath12k_dbg(ab, ATH12K_DBG_QMI, "requesting cold boot calibration\n");
++					ath12k_info(ab, "requesting cold boot calibration\n");
+ 					ret = ath12k_qmi_wlanfw_mode_send(ab,
+ 						ATH12K_QMI_FIRMWARE_MODE_CALIBRATION);
+ 					if (ret < 0)
+@@ -4535,6 +4569,14 @@ static void ath12k_qmi_driver_event_work(struct work_struct *work)
+ 
+ 			clear_bit(ATH12K_FLAG_CRASH_FLUSH,
+ 				  &ab->dev_flags);
++			if (ab->hw_rev == ATH12K_HW_WCN7750_HW10 && qmi->cal_done) {
++				ath12k_info(ab, "cycling WCN7750 RF rails after cold boot calibration\n");
++				ath12k_hif_power_down(ab, true);
++				msleep(50);
++				ret = ath12k_hif_power_up(ab);
++				if (ret < 0)
++					goto cal_error;
++			}
+ 			ret = ath12k_core_qmi_firmware_ready(ab);
+ 			if (!ret)
+ 				set_bit(ATH12K_FLAG_QMI_FW_READY_COMPLETE,
+diff --git a/drivers/net/wireless/ath/ath12k/qmi.h b/drivers/net/wireless/ath/ath12k/qmi.h
+index 310efd698..9722bf106 100644
+--- a/drivers/net/wireless/ath/ath12k/qmi.h
++++ b/drivers/net/wireless/ath/ath12k/qmi.h
+@@ -31,6 +31,7 @@
+ #define QMI_WLFW_REQUEST_MEM_IND_V01		0x0035
+ #define QMI_WLFW_FW_MEM_READY_IND_V01		0x0037
+ #define QMI_WLFW_CAL_DONE_IND_V01		0x003e
++#define QMI_WLFW_ICNSS_FW_READY_IND_V01		0x0021
+ #define QMI_WLFW_FW_READY_IND_V01		0x0038
+ 
+ #define QMI_WLANFW_MAX_DATA_SIZE_V01		6144
+diff --git a/drivers/net/wireless/ath/ath12k/reg.c b/drivers/net/wireless/ath/ath12k/reg.c
+index cf69d46fe..76accd719 100644
+--- a/drivers/net/wireless/ath/ath12k/reg.c
++++ b/drivers/net/wireless/ath/ath12k/reg.c
+@@ -88,7 +88,8 @@ ath12k_reg_notifier(struct wiphy *wiphy, struct regulatory_request *request)
+ 		return;
+ 	}
+ 
+-	if (!IS_ENABLED(CONFIG_ATH_REG_DYNAMIC_USER_REG_HINTS)) {
++	if (!IS_ENABLED(CONFIG_ATH_REG_DYNAMIC_USER_REG_HINTS) &&
++	    ar->ab->hw_rev != ATH12K_HW_WCN7750_HW10) {
+ 		ath12k_dbg(ar->ab, ATH12K_DBG_REG,
+ 			   "Country Setting is not allowed\n");
+ 		return;
+-- 
+2.43.0
+

@@ -25,7 +25,7 @@
 | **视频硬编解码** | Iris VPU 3.3（2-pipe） | ✅ 实机通过 | V4L2 硬解 H.264 / HEVC / VP9 / AV1 与硬编 H.264 / HEVC |
 | **触控与手写笔** | Novatek NT36532E（SPI THP） | ✅ 实机通过 | `yupei-thp-finger` 用户态守护，支持多点触控与官方手写笔无线充（`sc96231`） |
 | **磁吸键盘** | Nanosic WN8030（I2C HID `15D9:00A3`） | ✅ 实机通过 | 键盘、触控板与霍尔合盖（`SW_LID`）均正常 |
-| **Wi-Fi 7 & 蓝牙 6.0** | 集成式 WCN7750（WPSS + `ath12k` Hybrid-AHB + `ornbtfw10`） | ✅ 实机通过 | Wi-Fi 与 BT 并发共存，内置固定本地 MAC 服务（避免校园网/Portal 重启掉认证） |
+| **Wi-Fi 7 & 蓝牙 6.0** | 集成式 WCN7750（WPSS + `ath12k` Hybrid-AHB + `ornbtfw10`） | ✅ 实机通过 | 支持冷启动射频校准（`21 dBm`、5 GHz 实测 `~201 Mbps` / 0 丢包）与 BT 并发共存，内置固定本地 MAC 服务 |
 | **音频系统** | ADSP AudioReach + 4× SIA9187 + 3 对 LPI DMIC | ✅ 实机通过 | 四重防烧喇叭硬件限幅（`-12 dB` 硬顶），休眠唤醒后声卡/麦克风常驻不断连 |
 | **电源与深度休眠** | `xiaomi_qbg` 单电芯 + TI `bq25960` 45W 快充 + `s2idle` | ✅ 实机通过 | 支持默认 100% / 可选 80% 充电保护、电源键与合盖 `s2idle` 休眠唤醒 |
 | **传感器与红外** | ADSP SSC（`lsm6dso`/`qmc6308`/`stk3bcx`）+ `ir-spi` | ✅ 实机通过 | `hexagonrpcd` + `libssc` + `iio-sensor-proxy` 自动旋转/光感、38 kHz 红外发射 |
@@ -44,7 +44,7 @@ xiaomi-pad8-ubuntu/
 ├── configs/
 │   └── yupei-persistent.config      # SM8735P 持久化全栈内核增量配置
 ├── patches/
-│   ├── kernel/0001..0023-*.patch    # 23 个连续清洁内核补丁（基于 yzddmr6/linux-sm8750 @ e87020348）
+│   ├── kernel/0001..0024-*.patch    # 24 个连续清洁内核补丁（基于 yzddmr6/linux-sm8750 @ e87020348）
 │   ├── mesa/0001-yupei-adreno825.patch
 │   └── skyward/                     # Skyward AVB Footer 保留补丁与 devices/yupei.toml
 ├── audio/                           # ALSA AudioReach 拓扑源码 (Xiaomi-Pad-8.m4)、UCM2 与 PipeWire 4ch 配置
@@ -56,7 +56,7 @@ xiaomi-pad8-ubuntu/
 │   └── scripts/                     # yupei-switch-os、yupei-status、yupei-bt-address
 ├── tools/
 │   ├── extract-firmware.sh          # 从本机（root ADB）或官方线刷包提取闭源固件与原厂 DTBO
-│   ├── build-kernel.sh              # 一键拉取内核、打 23 个补丁、编译并本地 AVB 签名打包三镜像
+│   ├── build-kernel.sh              # 一键拉取内核、打 24 个补丁、编译并本地 AVB 签名打包三镜像
 │   ├── build-mesa.sh                # 无 LLVM 交叉编译 Mesa 26.2.6 (Adreno 825)
 │   ├── build-ubuntu-skyward.sh      # 组装 Ubuntu 26.04 ARM64 根文件系统与 Skyward 可刷入 ZIP
 │   ├── prepare-boot-dtb-yupei.py    # DTBO 离线隔离与 Gunyah arch_timer 导出工具
@@ -106,7 +106,7 @@ sudo apt-get install -y \
 
 ### 步骤 2：构建主线内核与 AVB 签名三镜像
 
-脚本会自动克隆 `yzddmr6/linux-sm8750`（基线 commit `e87020348`）、应用全部 23 个补丁、交叉编译内核与模块、隔离原厂 DTBO，并在 `./work/keys/avb-signing.pem` **本地自动生成**一把 4096-bit RSA 密钥完成 Boot Image v4 AVB 签名：
+脚本会自动克隆 `yzddmr6/linux-sm8750`（基线 commit `e87020348`）、应用全部 24 个补丁、交叉编译内核与模块、隔离原厂 DTBO，并在 `./work/keys/avb-signing.pem` **本地自动生成**一把 4096-bit RSA 密钥完成 Boot Image v4 AVB 签名：
 
 ```bash
 ./tools/build-kernel.sh --workdir ./work --firmware-dir ./work/firmware

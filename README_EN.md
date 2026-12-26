@@ -25,7 +25,7 @@ This repository contains the clean-room kernel patch series, Mesa backport patch
 | **Video Codec (VPU)** | Iris VPU 3.3 (2-pipe) | ✅ Working | V4L2 hardware decode (H.264/HEVC/VP9/AV1) & encode (H.264/HEVC) |
 | **Touchscreen & Stylus** | Novatek NT36532E (SPI THP) | ✅ Working | `yupei-thp-finger` userspace daemon + `sc96231` wireless pen charger |
 | **Magnetic Keyboard** | Nanosic WN8030 (I2C HID `15D9:00A3`) | ✅ Working | Keyboard, multi-touch touchpad, and Hall lid switch (`SW_LID`) |
-| **Wi-Fi 7 & BT 6.0** | Integrated WCN7750 (WPSS + `ath12k` Hybrid-AHB + `ornbtfw10`) | ✅ Working | Concurrent Wi-Fi + BT coexistence + persistent local MAC service |
+| **Wi-Fi 7 & BT 6.0** | Integrated WCN7750 (WPSS + `ath12k` Hybrid-AHB + `ornbtfw10`) | ✅ Working | Cold-boot RF calibration (`21 dBm`, `~201 Mbps` 5 GHz / 0% loss), concurrent Wi-Fi + BT coexistence, persistent local MAC |
 | **Audio** | ADSP AudioReach + 4× SIA9187 + 3× LPI DMIC pairs | ✅ Working | Hardware speaker protection (`-12 dB` cap); survives `s2idle` suspend/resume cleanly |
 | **Power & Suspend** | `xiaomi_qbg` single-cell + TI `bq25960` 45W CP + `s2idle` | ✅ Working | Optional 80% charge cap (default 100%), power-button & lid `s2idle` suspend/resume |
 | **Sensors & IR** | ADSP SSC (`lsm6dso`/`qmc6308`/`stk3bcx`) + `ir-spi` | ✅ Working | `hexagonrpcd` + `libssc` + `iio-sensor-proxy` auto-rotation/ALS, 38 kHz IR TX |
@@ -44,7 +44,7 @@ xiaomi-pad8-ubuntu/
 ├── configs/
 │   └── yupei-persistent.config      # Persistent kernel config fragment for SM8735P
 ├── patches/
-│   ├── kernel/0001..0023-*.patch    # 23 clean commits on top of yzddmr6/linux-sm8750 @ e87020348
+│   ├── kernel/0001..0024-*.patch    # 24 clean commits on top of yzddmr6/linux-sm8750 @ e87020348
 │   ├── mesa/0001-yupei-adreno825.patch
 │   └── skyward/                     # Skyward AVB footer preservation patch & devices/yupei.toml
 ├── audio/                           # ALSA AudioReach topology source (Xiaomi-Pad-8.m4), UCM2 & PipeWire 4ch config
@@ -56,7 +56,7 @@ xiaomi-pad8-ubuntu/
 │   └── scripts/                     # yupei-switch-os, yupei-status, yupei-bt-address
 ├── tools/
 │   ├── extract-firmware.sh          # Extracts proprietary firmware & stock DTBO from your device/ROM
-│   ├── build-kernel.sh              # Clones kernel, applies 23 patches, builds & AVB-signs boot/init_boot/vendor_boot
+│   ├── build-kernel.sh              # Clones kernel, applies 24 patches, builds & AVB-signs boot/init_boot/vendor_boot
 │   ├── build-mesa.sh                # Cross-builds LLVM-free Mesa 26.2.6 for Adreno 825
 │   ├── build-ubuntu-skyward.sh      # Assembles Ubuntu 26.04 ARM64 rootfs & Skyward flashable ZIP
 │   ├── prepare-boot-dtb-yupei.py    # Offline DTBO isolation & Gunyah arch_timer exporter
@@ -106,7 +106,7 @@ You also need AOSP `mkbootimg.py`, `avbtool.py`, `ufdt_apply_overlay` (from `lib
 
 ### Step 2: Build Kernel & AVB-Signed Boot Images
 
-Clones `yzddmr6/linux-sm8750` at `e87020348`, applies all 23 patches cleanly via `git am`, builds `Image` + DTB + modules, runs DTBO isolation, auto-generates a local 4096-bit RSA key at `./work/keys/avb-signing.pem`, and produces AVB-signed Boot Image v4 `boot.img`, `init_boot.img`, and `vendor_boot.img`:
+Clones `yzddmr6/linux-sm8750` at `e87020348`, applies all 24 patches cleanly via `git am`, builds `Image` + DTB + modules, runs DTBO isolation, auto-generates a local 4096-bit RSA key at `./work/keys/avb-signing.pem`, and produces AVB-signed Boot Image v4 `boot.img`, `init_boot.img`, and `vendor_boot.img`:
 
 ```bash
 ./tools/build-kernel.sh --workdir ./work --firmware-dir ./work/firmware
