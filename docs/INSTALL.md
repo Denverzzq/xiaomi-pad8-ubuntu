@@ -22,9 +22,9 @@
    sudo apt-get install -y python3 python3-libfdt lz4 openssl p7zip-full squashfs-tools e2fsprogs qemu-user-static adb fastboot unzip
    ```
 2. **下载本项目最新 Release 开源套件**（放到 `./work/release/`）：
-   - `yupei-ubuntu-v1.0.1-kernel-modules.tar.gz`
-   - `yupei-ubuntu-v1.0.1-mesa-26.2.6-arm64.tar.gz`
-   - `yupei-ubuntu-v1.0.1-userspace-tools.tar.gz`（已内含 `mkbootimg.py`、`avbtool.py`、`ufdt_apply_overlay`、静态 `busybox-aarch64` 与 `extract-thp-calibration.py`）
+   - `yupei-ubuntu-v1.0.2-kernel-modules.tar.gz`
+   - `yupei-ubuntu-v1.0.2-mesa-26.2.6-arm64.tar.gz`
+   - `yupei-ubuntu-v1.0.2-userspace-tools.tar.gz`（已内含 `mkbootimg.py`、`avbtool.py`、`ufdt_apply_overlay`、静态 `busybox-aarch64` 与 `extract-thp-calibration.py`）
    - `SHA256SUMS.assets`
 3. **下载 Skyward Recovery**：从 [Denverzzq/skyward-pad8-main Releases](https://github.com/Denverzzq/skyward-pad8-main/releases/tag/v0.6.1) 下载 `skyward-v0.6.1-yupei-OS4.0.12.0.XPZCNXM.zip` 并核对 `SHA256SUMS`。
 4. **下载官方 Ubuntu 26.04 ARM64 桌面 ISO**：`ubuntu-26.04-desktop-arm64.iso`（直接传入 ISO 即可，脚本会自动提取并合并桌面层）。
