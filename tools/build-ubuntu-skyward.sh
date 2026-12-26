@@ -11,22 +11,21 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
 
 WORKDIR="${WORKDIR:-$REPO_ROOT/work}"
-SQUASHFS="${SQUASHFS:-$WORKDIR/downloads/ubuntu-desktop.squashfs}"
-MODS_SRC="${MODS_SRC:-$WORKDIR/out/modules}"
-BOOT_DIR="${BOOT_DIR:-$WORKDIR/out/boot}"
-FIRMWARE_DIR="${FIRMWARE_DIR:-$WORKDIR/firmware}"
-MESA_TARBALL="${MESA_TARBALL:-$WORKDIR/out/mesa/yupei-mesa-26.2.6-arm64.tar.gz}"
-SENSORS_DEBS="${SENSORS_DEBS:-$WORKDIR/out/sensors/debs}"
-SENSORS_RT="${SENSORS_RT:-$WORKDIR/out/sensors/runtime-debs}"
+SQUASHFS="${SQUASHFS:-}"
+UBUNTU_ISO="${UBUNTU_ISO:-}"
+MODS_SRC="${MODS_SRC:-}"
+BOOT_DIR="${BOOT_DIR:-}"
+FIRMWARE_DIR="${FIRMWARE_DIR:-}"
+MESA_TARBALL="${MESA_TARBALL:-}"
+SENSORS_DEBS="${SENSORS_DEBS:-}"
+SENSORS_RT="${SENSORS_RT:-}"
 PREBUILT_USERSPACE_DIR="${PREBUILT_USERSPACE_DIR:-}"
-REF_REPO="${REF_REPO:-$WORKDIR/xiaomipad-8pro-mainline}"
-AUDIOREACH_REPO="${AUDIOREACH_REPO:-$WORKDIR/audioreach-topology}"
+REF_REPO="${REF_REPO:-}"
+AUDIOREACH_REPO="${AUDIOREACH_REPO:-}"
 
-BUILD_DIR="${BUILD_DIR:-$WORKDIR/rootfs-build}"
-ROOTFS="$BUILD_DIR/rootfs"
-ROOTFS_IMG="$BUILD_DIR/rootfs.img"
-OUT_DIR="${OUT_DIR:-$WORKDIR/out/skyward}"
-ZIP_OUT="${ZIP_OUT:-$OUT_DIR/ubuntu-26.04-yupei-skyward.zip}"
+BUILD_DIR="${BUILD_DIR:-}"
+OUT_DIR="${OUT_DIR:-}"
+ZIP_OUT="${ZIP_OUT:-}"
 SYSTEM_VERSION="${SYSTEM_VERSION:-26.04-yupei}"
 BT_LAA_ADDRESS="${BT_LAA_ADDRESS:-02:88:77:50:00:01}"
 
@@ -41,7 +40,8 @@ Usage: $(basename "$0") [options]
 
 Options:
   --workdir <dir>         Working directory (default: $WORKDIR)
-  --squashfs <path>       Ubuntu 26.04 ARM64 desktop squashfs (default: $SQUASHFS)
+  --ubuntu-iso <path>     Official ubuntu-26.04-desktop-arm64.iso (auto-extracts desktop layers)
+  --squashfs <path>       Pre-merged Ubuntu 26.04 ARM64 desktop squashfs (alternative to --ubuntu-iso)
   --firmware-dir <dir>    Extracted firmware directory (default: $FIRMWARE_DIR)
   --boot-dir <dir>        Built boot/init_boot/vendor_boot dir (default: $BOOT_DIR)
   --mods-dir <dir>        Installed kernel modules dir (default: $MODS_SRC)
@@ -60,6 +60,7 @@ SKIP_CHROOT_APT=0
 while [ $# -gt 0 ]; do
     case "$1" in
         --workdir)        WORKDIR="$2"; shift 2 ;;
+        --ubuntu-iso)     UBUNTU_ISO="$2"; shift 2 ;;
         --squashfs)       SQUASHFS="$2"; shift 2 ;;
         --firmware-dir)   FIRMWARE_DIR="$2"; shift 2 ;;
         --boot-dir)       BOOT_DIR="$2"; shift 2 ;;
@@ -75,10 +76,30 @@ while [ $# -gt 0 ]; do
     esac
 done
 
+: "${SQUASHFS:=$WORKDIR/downloads/ubuntu-desktop.squashfs}"
+: "${MODS_SRC:=$WORKDIR/out/modules}"
+: "${BOOT_DIR:=$WORKDIR/out/boot}"
+: "${FIRMWARE_DIR:=$WORKDIR/firmware}"
+: "${MESA_TARBALL:=$WORKDIR/out/mesa/yupei-mesa-26.2.6-arm64.tar.gz}"
+: "${SENSORS_DEBS:=$WORKDIR/out/sensors/debs}"
+: "${SENSORS_RT:=$WORKDIR/out/sensors/runtime-debs}"
+: "${REF_REPO:=$WORKDIR/xiaomipad-8pro-mainline}"
+: "${AUDIOREACH_REPO:=$WORKDIR/audioreach-topology}"
+: "${BUILD_DIR:=$WORKDIR/rootfs-build}"
+ROOTFS="$BUILD_DIR/rootfs"
+ROOTFS_IMG="$BUILD_DIR/rootfs.img"
+: "${OUT_DIR:=$WORKDIR/out/skyward}"
+: "${ZIP_OUT:=$OUT_DIR/ubuntu-26.04-yupei-skyward.zip}"
+
 mkdir -p "$BUILD_DIR" "$OUT_DIR"
 
 # Validate required build inputs upfront
-for req in "$SQUASHFS" "$MESA_TARBALL" "$BOOT_DIR/boot.img" "$BOOT_DIR/init_boot.img" "$BOOT_DIR/vendor_boot.img"; do
+if [ -n "$UBUNTU_ISO" ]; then
+    [ -f "$UBUNTU_ISO" ] || { echo "ERROR: Ubuntu ISO not found: $UBUNTU_ISO" >&2; exit 1; }
+else
+    [ -f "$SQUASHFS" ] || { echo "ERROR: Missing --ubuntu-iso or --squashfs ($SQUASHFS)" >&2; exit 1; }
+fi
+for req in "$MESA_TARBALL" "$BOOT_DIR/boot.img" "$BOOT_DIR/init_boot.img" "$BOOT_DIR/vendor_boot.img"; do
     if [ ! -f "$req" ]; then
         echo "ERROR: Missing required input: $req" >&2
         exit 1
@@ -130,9 +151,38 @@ else
     fi
 fi
 
-echo "=== [1/7] Unpacking Ubuntu 26.04 ARM64 SquashFS ==="
+echo "=== [1/7] Unpacking Ubuntu 26.04 ARM64 Desktop Rootfs ==="
 $SUDO rm -rf "$ROOTFS"
-$SUDO unsquashfs -d "$ROOTFS" -f -no-progress "$SQUASHFS"
+if [ -n "$UBUNTU_ISO" ]; then
+    command -v 7z >/dev/null 2>&1 || { echo "ERROR: '7z' (p7zip-full) required to unpack --ubuntu-iso" >&2; exit 1; }
+    ISO_LAYERS="$BUILD_DIR/iso-layers"
+    mkdir -p "$ISO_LAYERS"
+    for layer in minimal minimal.standard; do
+        if [ ! -f "$ISO_LAYERS/$layer.squashfs" ]; then
+            echo "  Extracting casper/$layer.squashfs from $(basename "$UBUNTU_ISO")..."
+            7z x -so "$UBUNTU_ISO" "casper/$layer.squashfs" > "$ISO_LAYERS/$layer.squashfs.part"
+            mv -f "$ISO_LAYERS/$layer.squashfs.part" "$ISO_LAYERS/$layer.squashfs"
+        fi
+    done
+    # Mount both squashfs layers with overlayfs to preserve whiteouts/opaque dirs cleanly
+    MNT_BASE="$BUILD_DIR/mnt-base"
+    MNT_DESK="$BUILD_DIR/mnt-desk"
+    MNT_OVL="$BUILD_DIR/mnt-ovl"
+    mkdir -p "$MNT_BASE" "$MNT_DESK" "$MNT_OVL" "$ROOTFS"
+    cleanup_iso_mnt() {
+        $SUDO umount -lf "$MNT_OVL" "$MNT_DESK" "$MNT_BASE" 2>/dev/null || true
+    }
+    trap cleanup_iso_mnt EXIT
+    $SUDO mount -t squashfs -o ro,loop "$ISO_LAYERS/minimal.squashfs" "$MNT_BASE"
+    $SUDO mount -t squashfs -o ro,loop "$ISO_LAYERS/minimal.standard.squashfs" "$MNT_DESK"
+    $SUDO mount -t overlay overlay -o "lowerdir=$MNT_DESK:$MNT_BASE" "$MNT_OVL"
+    echo "  Copying merged Ubuntu 26.04 Desktop layers into $ROOTFS..."
+    $SUDO cp -a "$MNT_OVL/." "$ROOTFS/"
+    cleanup_iso_mnt
+    trap - EXIT
+else
+    $SUDO unsquashfs -d "$ROOTFS" -f -no-progress "$SQUASHFS"
+fi
 
 $SUDO mkdir -p \
     "$ROOTFS/usr/lib/firmware" \
@@ -606,7 +656,9 @@ if [ "$SKIP_CHROOT_APT" -eq 0 ]; then
         apt-get purge -y flash-kernel || true
         apt-mark hold flash-kernel || true
         apt-get install -y --no-install-recommends \
-            libcamera-tools libspa-0.2-libcamera v4l-utils i2c-tools
+            libcamera-tools libspa-0.2-libcamera v4l-utils i2c-tools \
+            libqmi-glib5 libqrtr-glib0 libprotobuf-c1 libmbim-glib4 libgudev-1.0-0 \
+            gnome-terminal
         apt-get clean
         rm -rf /var/lib/apt/lists/*
     '

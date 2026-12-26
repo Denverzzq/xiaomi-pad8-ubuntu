@@ -16,19 +16,18 @@
 
 ## 一、准备文件与环境
 
-1. **宿主机**：Ubuntu 24.04 / WSL2 Ubuntu 24.04（ext4 文件系统，预留至少 `25 GiB` 空间），安装打包基础工具（无需交叉编译器）：
+1. **宿主机**：Ubuntu 24.04 / WSL2 Ubuntu 24.04（ext4 文件系统，预留至少 `25 GiB` 空间），安装打包基础工具（无需交叉编译器，也无需手动下载 AOSP `mkbootimg`/`avbtool`/`libufdt`/`busybox`，均已随开源套件提供）：
    ```bash
    sudo apt-get update
-   sudo apt-get install -y python3 python3-libfdt lz4 openssl squashfs-tools e2fsprogs qemu-user-static adb fastboot unzip
+   sudo apt-get install -y python3 python3-libfdt lz4 openssl p7zip-full squashfs-tools e2fsprogs qemu-user-static adb fastboot unzip
    ```
-   准备 AOSP `mkbootimg.py`、`avbtool.py`、`ufdt_apply_overlay` 及静态 `busybox-aarch64`（详见 [README](../README.md)）。
 2. **下载本项目最新 Release 开源套件**（放到 `./work/release/`）：
    - `yupei-ubuntu-v1.0.0-kernel-modules.tar.gz`
    - `yupei-ubuntu-v1.0.0-mesa-26.2.6-arm64.tar.gz`
-   - `yupei-ubuntu-v1.0.0-userspace-tools.tar.gz`
+   - `yupei-ubuntu-v1.0.0-userspace-tools.tar.gz`（已内含 `mkbootimg.py`、`avbtool.py`、`ufdt_apply_overlay`、静态 `busybox-aarch64` 与 `extract-thp-calibration.py`）
    - `SHA256SUMS.assets`
 3. **下载 Skyward Recovery**：从 [Denverzzq/skyward-pad8-main Releases](https://github.com/Denverzzq/skyward-pad8-main/releases/tag/v0.6.1) 下载 `skyward-v0.6.1-yupei-OS4.0.12.0.XPZCNXM.zip` 并核对 `SHA256SUMS`。
-4. **下载官方 Ubuntu 26.04 ARM64 桌面镜像**：提取合并后的桌面 `ubuntu-desktop.squashfs`（来自官方 `ubuntu-26.04-desktop-arm64.iso`）。
+4. **下载官方 Ubuntu 26.04 ARM64 桌面 ISO**：`ubuntu-26.04-desktop-arm64.iso`（直接传入 ISO 即可，脚本会自动提取并合并桌面层）。
 
 ---
 
@@ -57,7 +56,7 @@ cd xiaomi-pad8-ubuntu
 ./tools/pack-from-release.sh \
   --release-dir ./work/release \
   --firmware-dir ./work/firmware \
-  --squashfs /path/to/ubuntu-desktop.squashfs
+  --ubuntu-iso /path/to/ubuntu-26.04-desktop-arm64.iso
 ```
 
 成功后在 `./work/out/skyward/ubuntu-26.04-yupei-skyward.zip` 生成最终刷机包。

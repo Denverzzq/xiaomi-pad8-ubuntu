@@ -98,7 +98,7 @@ if vboot_img.is_file():
             return ((n + p - 1) // p) * p
         dtb_off = align(hdr_sz, page_sz) + align(vrs, page_sz)
         dtb_region = raw[dtb_off : dtb_off + dtb_sz]
-        # Walk concatenated FDTs in dtb_region and pick SM8735 base DTB (has qcom,msm-id & qcom,board-id)
+        # Walk concatenated FDTs in dtb_region and strictly pick SM8735P (TunaP, msm-id 0x2b6)
         pos = 0
         chosen = None
         while pos + 8 <= len(dtb_region):
@@ -113,13 +113,15 @@ if vboot_img.is_file():
                 fdt = libfdt.Fdt(blob)
                 msm_id = fdt.getprop(0, "qcom,msm-id").as_uint32_list()
                 board_id = fdt.getprop(0, "qcom,board-id").as_uint32_list()
-                if msm_id and board_id:
+                compat_raw = fdt.getprop(0, "compatible", quiet=(libfdt.NOTFOUND,))
+                compat = compat_raw.decode("utf-8", errors="ignore") if compat_raw != -libfdt.NOTFOUND else ""
+                # msm-id pairs are <soc_id rev>; Xiaomi Pad 8 (SM8735P / TunaP) is 0x2b6
+                soc_ids = msm_id[0::2]
+                if 0x2b6 in soc_ids or "qcom,tunap" in compat:
                     chosen = blob
-                    # Prefer MTP / yupei base if model mentions sm8735 or tuna
-                    model = fdt.getprop(0, "model", quiet=(libfdt.NOTFOUND,))
-                    mstr = model.as_str().lower() if model != -libfdt.NOTFOUND else ""
-                    if "tuna" in mstr or "sm8735" in mstr or "yupei" in mstr:
-                        break
+                    break
+                if chosen is None and msm_id and board_id:
+                    chosen = blob
             except Exception:
                 pass
             pos += sz
@@ -149,19 +151,35 @@ maybe_extract_thp_calibration() {
     local fw_dir="$1"
     local ini="$fw_dir/thp-cfg/yupei_nova_csot_thp_config.ini"
     local out_json="$fw_dir/thp-cfg/yupei-csot-calibration.json"
-    local extractor="$REF_REPO/tools/extract-thp-calibration.py"
+    local extractor=""
 
     if [ -f "$out_json" ]; then
         return 0
     fi
-    if [ -f "$ini" ] && [ -f "$extractor" ]; then
+    if [ ! -f "$ini" ]; then
+        return 0
+    fi
+    for cand in \
+        "$REF_REPO/tools/extract-thp-calibration.py" \
+        "$WORKDIR/release-unpacked/userspace/host-tools/extract-thp-calibration.py"; do
+        if [ -f "$cand" ]; then
+            extractor="$cand"
+            break
+        fi
+    done
+    if [ -z "$extractor" ] && command -v git >/dev/null 2>&1; then
+        echo "Cloning xiaomipad-8pro-mainline (for MIT extract-thp-calibration.py)..."
+        if git clone --depth=1 https://github.com/yzddmr6/xiaomipad-8pro-mainline.git "$REF_REPO"; then
+            extractor="$REF_REPO/tools/extract-thp-calibration.py"
+        fi
+    fi
+    if [ -n "$extractor" ] && [ -f "$extractor" ]; then
         echo "=== Generating private yupei-csot-calibration.json from stock INI ==="
         python3 "$extractor" --input "$ini" --output "$out_json" || \
             echo "  [WARN] Automatic calibration extraction failed; check $extractor options." >&2
-    elif [ -f "$ini" ]; then
-        echo "Note: Found $ini, but $extractor not present."
-        echo "      Clone https://github.com/yzddmr6/xiaomipad-8pro-mainline to $REF_REPO"
-        echo "      and run tools/extract-thp-calibration.py to generate $out_json."
+    else
+        echo "Note: Found $ini, but extract-thp-calibration.py not present."
+        echo "      It will also be generated automatically during tools/pack-from-release.sh."
     fi
 }
 

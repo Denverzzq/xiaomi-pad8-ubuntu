@@ -16,19 +16,18 @@ This guide walks through installing **HyperOS + native Ubuntu 26.04 LTS dual-boo
 
 ## 1. Prerequisites
 
-1. **Linux Host** (Ubuntu 24.04 or WSL2 Ubuntu 24.04 on ext4 with at least `25 GiB` free space — no cross-compiler needed):
+1. **Linux Host** (Ubuntu 24.04 or WSL2 Ubuntu 24.04 on ext4 with at least `25 GiB` free space — no cross-compiler or manual AOSP downloads needed; `mkbootimg.py`, `avbtool.py`, `ufdt_apply_overlay`, and static `busybox-aarch64` are bundled inside `userspace-tools`):
    ```bash
    sudo apt-get update
-   sudo apt-get install -y python3 python3-libfdt lz4 openssl squashfs-tools e2fsprogs qemu-user-static adb fastboot unzip
+   sudo apt-get install -y python3 python3-libfdt lz4 openssl p7zip-full squashfs-tools e2fsprogs qemu-user-static adb fastboot unzip
    ```
-   Ensure AOSP `mkbootimg.py`, `avbtool.py`, `ufdt_apply_overlay`, and a static `busybox-aarch64` binary are available (see [README_EN.md](../README_EN.md)).
 2. **Download the Release Open-Source Kit** into `./work/release/`:
    - `yupei-ubuntu-v1.0.0-kernel-modules.tar.gz`
    - `yupei-ubuntu-v1.0.0-mesa-26.2.6-arm64.tar.gz`
    - `yupei-ubuntu-v1.0.0-userspace-tools.tar.gz`
    - `SHA256SUMS.assets`
 3. **Download Skyward Recovery** from [Denverzzq/skyward-pad8-main Releases](https://github.com/Denverzzq/skyward-pad8-main/releases/tag/v0.6.1): `skyward-v0.6.1-yupei-OS4.0.12.0.XPZCNXM.zip` (verify against `SHA256SUMS`).
-4. **Download official Ubuntu 26.04 ARM64 Desktop ISO** and prepare the merged `ubuntu-desktop.squashfs`.
+4. **Download official Ubuntu 26.04 ARM64 Desktop ISO**: `ubuntu-26.04-desktop-arm64.iso` (pass the ISO directly; the script extracts and merges desktop layers automatically).
 
 ---
 
@@ -57,7 +56,7 @@ cd xiaomi-pad8-ubuntu
 ./tools/pack-from-release.sh \
   --release-dir ./work/release \
   --firmware-dir ./work/firmware \
-  --squashfs /path/to/ubuntu-desktop.squashfs
+  --ubuntu-iso /path/to/ubuntu-26.04-desktop-arm64.iso
 ```
 
 Output: `./work/out/skyward/ubuntu-26.04-yupei-skyward.zip`.

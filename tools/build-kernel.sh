@@ -10,12 +10,12 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
 
 WORKDIR="${WORKDIR:-$REPO_ROOT/work}"
-FIRMWARE_DIR="${FIRMWARE_DIR:-$WORKDIR/firmware}"
-KERNEL_SRC="${KERNEL_SRC:-$WORKDIR/linux-yupei}"
-OUT_BOOT="${OUT_BOOT:-$WORKDIR/out/boot}"
-OUT_MODS="${OUT_MODS:-$WORKDIR/out/modules}"
-KEY_DIR="${KEY_DIR:-$WORKDIR/keys}"
-AVB_KEY="${AVB_KEY:-$KEY_DIR/avb-signing.pem}"
+FIRMWARE_DIR="${FIRMWARE_DIR:-}"
+KERNEL_SRC="${KERNEL_SRC:-}"
+OUT_BOOT="${OUT_BOOT:-}"
+OUT_MODS="${OUT_MODS:-}"
+KEY_DIR="${KEY_DIR:-}"
+AVB_KEY="${AVB_KEY:-}"
 
 UPSTREAM_KERNEL_URL="${UPSTREAM_KERNEL_URL:-https://github.com/yzddmr6/linux-sm8750.git}"
 UPSTREAM_KERNEL_BASE="${UPSTREAM_KERNEL_BASE:-e87020348}"
@@ -67,6 +67,13 @@ while [ $# -gt 0 ]; do
         *)              echo "Unknown option: $1" >&2; usage >&2; exit 2 ;;
     esac
 done
+
+: "${FIRMWARE_DIR:=$WORKDIR/firmware}"
+: "${KERNEL_SRC:=$WORKDIR/linux-yupei}"
+: "${OUT_BOOT:=$WORKDIR/out/boot}"
+: "${OUT_MODS:=$WORKDIR/out/modules}"
+: "${KEY_DIR:=$WORKDIR/keys}"
+: "${AVB_KEY:=$KEY_DIR/avb-signing.pem}"
 
 mkdir -p "$WORKDIR" "$OUT_BOOT" "$OUT_MODS" "$KEY_DIR"
 
