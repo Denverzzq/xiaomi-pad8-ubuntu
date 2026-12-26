@@ -66,7 +66,11 @@ xiaomi-pad8-ubuntu/
 
 ---
 
+> **快捷入口**：[快速安装指南（使用 Release 预编译开源套件）](docs/INSTALL.md) · [Skyward Recovery v0.6.1 下载](https://github.com/Denverzzq/skyward-pad8-main/releases/tag/v0.6.1) · [全阶段工程文档](docs/yupei-porting-plan.md)
+
 ## 三、从零构建与安装指南（在自己机器上编译）
+
+> **快速路径（推荐，免交叉编译）**：下载本仓库 [Releases](https://github.com/Denverzzq/xiaomi-pad8-ubuntu/releases) 中的预编译开源套件，配合 `tools/extract-firmware.sh` + `tools/pack-from-release.sh` 约 3 分钟即可完成本地打包，详见 **[docs/INSTALL.md](docs/INSTALL.md)**。下方为完全从源码交叉编译步骤。
 
 > **宿主机要求**：Linux x86_64（推荐 Ubuntu 24.04 / WSL2 Ubuntu 24.04，ext4 分区预留至少 `40 GiB` 可用空间）。
 

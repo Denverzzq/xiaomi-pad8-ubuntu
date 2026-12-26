@@ -18,6 +18,7 @@ FIRMWARE_DIR="${FIRMWARE_DIR:-$WORKDIR/firmware}"
 MESA_TARBALL="${MESA_TARBALL:-$WORKDIR/out/mesa/yupei-mesa-26.2.6-arm64.tar.gz}"
 SENSORS_DEBS="${SENSORS_DEBS:-$WORKDIR/out/sensors/debs}"
 SENSORS_RT="${SENSORS_RT:-$WORKDIR/out/sensors/runtime-debs}"
+PREBUILT_USERSPACE_DIR="${PREBUILT_USERSPACE_DIR:-}"
 REF_REPO="${REF_REPO:-$WORKDIR/xiaomipad-8pro-mainline}"
 AUDIOREACH_REPO="${AUDIOREACH_REPO:-$WORKDIR/audioreach-topology}"
 
@@ -46,6 +47,8 @@ Options:
   --mods-dir <dir>        Installed kernel modules dir (default: $MODS_SRC)
   --mesa-tarball <path>   Built Mesa tarball (default: $MESA_TARBALL)
   --sensors-debs <dir>    Built yupei-sensors*.deb directory (default: $SENSORS_DEBS)
+  --prebuilt-userspace-dir <dir>
+                          Use prebuilt OSS userspace dir from Release to skip C/C++/m4 builds
   --ref-repo <dir>        xiaomipad-8pro-mainline checkout (default: $REF_REPO)
   --out <dir>             Output directory for Skyward ZIP (default: $OUT_DIR)
   --skip-chroot-apt       Skip chroot apt-get step (offline build)
@@ -63,6 +66,7 @@ while [ $# -gt 0 ]; do
         --mods-dir)       MODS_SRC="$2"; shift 2 ;;
         --mesa-tarball)   MESA_TARBALL="$2"; shift 2 ;;
         --sensors-debs)   SENSORS_DEBS="$2"; shift 2 ;;
+        --prebuilt-userspace-dir) PREBUILT_USERSPACE_DIR="$2"; shift 2 ;;
         --ref-repo)       REF_REPO="$2"; shift 2 ;;
         --out)            OUT_DIR="$2"; ZIP_OUT="$OUT_DIR/ubuntu-26.04-yupei-skyward.zip"; shift 2 ;;
         --skip-chroot-apt) SKIP_CHROOT_APT=1; shift ;;
@@ -85,32 +89,45 @@ if [ ! -d "$MODS_SRC/lib/modules" ]; then
     exit 1
 fi
 
-echo "=== [0/7] Building userspace binaries (libyupei-llvm-generic, yupei-thp-finger, audio topology) ==="
-SHIM_OUT="$BUILD_DIR/libyupei-llvm-generic.so"
-make -C "$REPO_ROOT/userspace/libyupei-llvm-generic" \
-    CC=aarch64-linux-gnu-gcc \
-    TARGET="$SHIM_OUT"
-
-THP_OUT="$BUILD_DIR/thp-build/yupei-thp-finger"
-if [ ! -d "$REF_REPO/device/piano-thp/src" ]; then
-    echo "Cloning xiaomipad-8pro-mainline (for piano-thp C++20 core & audio M4 templates)..."
-    git clone --depth=1 https://github.com/yzddmr6/xiaomipad-8pro-mainline.git "$REF_REPO"
-fi
-make -C "$REPO_ROOT/userspace/yupei-thp-finger" \
-    CXX=aarch64-linux-gnu-g++ \
-    PIANO_THP_SRC="$REF_REPO/device/piano-thp/src" \
-    OUT="$BUILD_DIR/thp-build" \
-    TARGET="$THP_OUT"
-
-TPLG_BIN="$BUILD_DIR/Xiaomi-Pad-8-tplg.bin"
-if [ ! -f "$TPLG_BIN" ]; then
-    if [ ! -d "$AUDIOREACH_REPO/audioreach" ]; then
-        echo "Cloning linux-msm/audioreach-topology..."
-        git clone --depth=1 https://github.com/linux-msm/audioreach-topology.git "$AUDIOREACH_REPO"
+if [ -n "$PREBUILT_USERSPACE_DIR" ]; then
+    echo "=== [0/7] Using prebuilt open-source userspace binaries from $PREBUILT_USERSPACE_DIR ==="
+    SHIM_OUT="$PREBUILT_USERSPACE_DIR/bin/libyupei-llvm-generic.so"
+    THP_OUT="$PREBUILT_USERSPACE_DIR/bin/yupei-thp-finger"
+    TPLG_BIN="$PREBUILT_USERSPACE_DIR/audio/Xiaomi-Pad-8-tplg.bin"
+    for req in "$SHIM_OUT" "$THP_OUT" "$TPLG_BIN"; do
+        [ -f "$req" ] || { echo "ERROR: Missing $req in --prebuilt-userspace-dir" >&2; exit 1; }
+    done
+    if [ -d "$PREBUILT_USERSPACE_DIR/debs" ] && [ ! -d "$SENSORS_DEBS" ]; then
+        SENSORS_DEBS="$PREBUILT_USERSPACE_DIR/debs"
     fi
-    m4 -I "$REF_REPO/device/audio" -I "$AUDIOREACH_REPO" \
-        "$REPO_ROOT/audio/Xiaomi-Pad-8.m4" > "$BUILD_DIR/Xiaomi-Pad-8.conf"
-    alsatplg -c "$BUILD_DIR/Xiaomi-Pad-8.conf" -o "$TPLG_BIN"
+else
+    echo "=== [0/7] Building userspace binaries (libyupei-llvm-generic, yupei-thp-finger, audio topology) ==="
+    SHIM_OUT="$BUILD_DIR/libyupei-llvm-generic.so"
+    make -C "$REPO_ROOT/userspace/libyupei-llvm-generic" \
+        CC=aarch64-linux-gnu-gcc \
+        TARGET="$SHIM_OUT"
+
+    THP_OUT="$BUILD_DIR/thp-build/yupei-thp-finger"
+    if [ ! -d "$REF_REPO/device/piano-thp/src" ]; then
+        echo "Cloning xiaomipad-8pro-mainline (for piano-thp C++20 core & audio M4 templates)..."
+        git clone --depth=1 https://github.com/yzddmr6/xiaomipad-8pro-mainline.git "$REF_REPO"
+    fi
+    make -C "$REPO_ROOT/userspace/yupei-thp-finger" \
+        CXX=aarch64-linux-gnu-g++ \
+        PIANO_THP_SRC="$REF_REPO/device/piano-thp/src" \
+        OUT="$BUILD_DIR/thp-build" \
+        TARGET="$THP_OUT"
+
+    TPLG_BIN="$BUILD_DIR/Xiaomi-Pad-8-tplg.bin"
+    if [ ! -f "$TPLG_BIN" ]; then
+        if [ ! -d "$AUDIOREACH_REPO/audioreach" ]; then
+            echo "Cloning linux-msm/audioreach-topology..."
+            git clone --depth=1 https://github.com/linux-msm/audioreach-topology.git "$AUDIOREACH_REPO"
+        fi
+        m4 -I "$REF_REPO/device/audio" -I "$AUDIOREACH_REPO" \
+            "$REPO_ROOT/audio/Xiaomi-Pad-8.m4" > "$BUILD_DIR/Xiaomi-Pad-8.conf"
+        alsatplg -c "$BUILD_DIR/Xiaomi-Pad-8.conf" -o "$TPLG_BIN"
+    fi
 fi
 
 echo "=== [1/7] Unpacking Ubuntu 26.04 ARM64 SquashFS ==="
@@ -323,13 +340,25 @@ fi
 $SUDO cp -a "$REPO_ROOT/userspace/scripts/yupei-status" "$ROOTFS/usr/local/bin/yupei-status"
 $SUDO chmod 0755 "$ROOTFS/usr/local/bin/yupei-status"
 
-# ADSP SSC Sensors (.debs + optional runtime debs + optional persist registry)
+# ADSP SSC Sensors (.debs + optional open-source hexagonrpcd overlay + user-extracted configs)
+if [ -n "$PREBUILT_USERSPACE_DIR" ] && [ -d "$PREBUILT_USERSPACE_DIR/hexagonrpcd-oss" ]; then
+    echo "  Installing open-source hexagonrpcd overlay..."
+    $SUDO cp -a "$PREBUILT_USERSPACE_DIR/hexagonrpcd-oss/." "$ROOTFS/"
+fi
 shopt -s nullglob
 for deb in "$SENSORS_RT"/*.deb "$SENSORS_DEBS"/yupei-sensors_*.deb "$SENSORS_DEBS"/yupei-iio-sensor-proxy_*.deb; do
     echo "  Extracting $(basename "$deb")"
     $SUDO dpkg-deb -x "$deb" "$ROOTFS"
 done
 shopt -u nullglob
+if [ -d "$FIRMWARE_DIR/sensors/odm_etc_sensors" ]; then
+    $SUDO mkdir -p "$ROOTFS/usr/share/yupei/sensors/odm"
+    $SUDO cp -a "$FIRMWARE_DIR/sensors/odm_etc_sensors/." "$ROOTFS/usr/share/yupei/sensors/odm/"
+fi
+if [ -d "$FIRMWARE_DIR/sensors/vendor_etc_sensors" ]; then
+    $SUDO mkdir -p "$ROOTFS/usr/share/yupei/sensors/vendor"
+    $SUDO cp -a "$FIRMWARE_DIR/sensors/vendor_etc_sensors/." "$ROOTFS/usr/share/yupei/sensors/vendor/"
+fi
 if [ -f "$ROOTFS/usr/lib/systemd/system/yupei-hexagonrpcd-sns.service" ]; then
     $SUDO ln -sf /usr/lib/systemd/system/yupei-hexagonrpcd-sns.service \
         "$ROOTFS/etc/systemd/system/multi-user.target.wants/yupei-hexagonrpcd-sns.service"

@@ -35,6 +35,9 @@ Options:
   --firmware-dir <dir>   Extracted firmware + stock-dt dir (default: $FIRMWARE_DIR)
   --out-boot <dir>       Output dir for boot/init_boot/vendor_boot (default: $OUT_BOOT)
   --out-mods <dir>       Output dir for installed kernel modules (default: $OUT_MODS)
+  --prebuilt-kernel-dir <dir>
+                         Use prebuilt OSS kernel dir (Image, DTB, lib/modules) from Release
+                         to skip kernel clone & cross-compilation
   --mkbootimg <path>     Path to AOSP mkbootimg.py (auto-detected if omitted)
   --avbtool <path>       Path to AOSP avbtool.py (auto-detected if omitted)
   --ufdt <path>          Path to ufdt_apply_overlay binary (auto-detected if omitted)
@@ -45,6 +48,7 @@ Options:
 EOF
 }
 
+PREBUILT_KERNEL_DIR="${PREBUILT_KERNEL_DIR:-}"
 SKIP_PACK=0
 while [ $# -gt 0 ]; do
     case "$1" in
@@ -52,6 +56,7 @@ while [ $# -gt 0 ]; do
         --firmware-dir) FIRMWARE_DIR="$2"; shift 2 ;;
         --out-boot)     OUT_BOOT="$2"; shift 2 ;;
         --out-mods)     OUT_MODS="$2"; shift 2 ;;
+        --prebuilt-kernel-dir) PREBUILT_KERNEL_DIR="$2"; shift 2 ;;
         --mkbootimg)    MKBOOTIMG="$2"; shift 2 ;;
         --avbtool)      AVBTOOL="$2"; shift 2 ;;
         --ufdt)         UFDT_APPLY="$2"; shift 2 ;;
@@ -69,45 +74,59 @@ require_cmd() {
     command -v "$1" >/dev/null 2>&1 || { echo "ERROR: required command '$1' not found" >&2; exit 1; }
 }
 
-require_cmd git
-require_cmd make
-require_cmd aarch64-linux-gnu-gcc
 require_cmd python3
 require_cmd openssl
 require_cmd lz4
 
-echo "=== [1/6] Preparing Linux kernel source at $KERNEL_SRC ==="
-if [ ! -d "$KERNEL_SRC/.git" ]; then
-    echo "Cloning $UPSTREAM_KERNEL_URL..."
-    git clone "$UPSTREAM_KERNEL_URL" "$KERNEL_SRC"
-    git -C "$KERNEL_SRC" checkout -b yupei-mainline "$UPSTREAM_KERNEL_BASE"
-    echo "Applying $(ls -1 "$REPO_ROOT/patches/kernel/"*.patch | wc -l) Xiaomi Pad 8 (yupei) kernel patches..."
-    git -C "$KERNEL_SRC" -c user.name="yupei-builder" -c user.email="builder@localhost" \
-        am "$REPO_ROOT/patches/kernel/"*.patch
+if [ -n "$PREBUILT_KERNEL_DIR" ]; then
+    echo "=== [1-3/6] Using prebuilt open-source kernel & modules from $PREBUILT_KERNEL_DIR ==="
+    IMAGE_PATH="$PREBUILT_KERNEL_DIR/Image"
+    MAINLINE_DTB="$PREBUILT_KERNEL_DIR/sm8735-xiaomi-yupei-persistent.dtb"
+    for req in "$IMAGE_PATH" "$MAINLINE_DTB"; do
+        [ -f "$req" ] || { echo "ERROR: Missing $req in --prebuilt-kernel-dir" >&2; exit 1; }
+    done
+    [ -d "$PREBUILT_KERNEL_DIR/lib/modules" ] || { echo "ERROR: Missing lib/modules in --prebuilt-kernel-dir" >&2; exit 1; }
+    rm -rf "$OUT_MODS/lib/modules"
+    mkdir -p "$OUT_MODS/lib"
+    cp -a "$PREBUILT_KERNEL_DIR/lib/modules" "$OUT_MODS/lib/"
 else
-    echo "Using existing kernel checkout at $KERNEL_SRC (HEAD=$(git -C "$KERNEL_SRC" rev-parse --short HEAD))."
-    if [ ! -f "$KERNEL_SRC/arch/arm64/boot/dts/qcom/sm8735-xiaomi-yupei-persistent.dts" ]; then
-        echo "Applying Xiaomi Pad 8 (yupei) kernel patches onto $UPSTREAM_KERNEL_BASE..."
-        git -C "$KERNEL_SRC" checkout -B yupei-mainline "$UPSTREAM_KERNEL_BASE"
+    require_cmd git
+    require_cmd make
+    require_cmd aarch64-linux-gnu-gcc
+
+    echo "=== [1/6] Preparing Linux kernel source at $KERNEL_SRC ==="
+    if [ ! -d "$KERNEL_SRC/.git" ]; then
+        echo "Cloning $UPSTREAM_KERNEL_URL..."
+        git clone "$UPSTREAM_KERNEL_URL" "$KERNEL_SRC"
+        git -C "$KERNEL_SRC" checkout -b yupei-mainline "$UPSTREAM_KERNEL_BASE"
+        echo "Applying $(ls -1 "$REPO_ROOT/patches/kernel/"*.patch | wc -l) Xiaomi Pad 8 (yupei) kernel patches..."
         git -C "$KERNEL_SRC" -c user.name="yupei-builder" -c user.email="builder@localhost" \
             am "$REPO_ROOT/patches/kernel/"*.patch
+    else
+        echo "Using existing kernel checkout at $KERNEL_SRC (HEAD=$(git -C "$KERNEL_SRC" rev-parse --short HEAD))."
+        if [ ! -f "$KERNEL_SRC/arch/arm64/boot/dts/qcom/sm8735-xiaomi-yupei-persistent.dts" ]; then
+            echo "Applying Xiaomi Pad 8 (yupei) kernel patches onto $UPSTREAM_KERNEL_BASE..."
+            git -C "$KERNEL_SRC" checkout -B yupei-mainline "$UPSTREAM_KERNEL_BASE"
+            git -C "$KERNEL_SRC" -c user.name="yupei-builder" -c user.email="builder@localhost" \
+                am "$REPO_ROOT/patches/kernel/"*.patch
+        fi
     fi
+
+    echo "=== [2/6] Configuring and cross-compiling Image, DTB, and modules ($JOBS jobs) ==="
+    cp -f "$REPO_ROOT/configs/yupei-persistent.config" "$KERNEL_SRC/.config"
+    make -C "$KERNEL_SRC" ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- olddefconfig
+    make -C "$KERNEL_SRC" ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- -j"$JOBS" \
+        Image qcom/sm8735-xiaomi-yupei-persistent.dtb modules
+
+    echo "=== [3/6] Installing kernel modules into $OUT_MODS ==="
+    rm -rf "$OUT_MODS/lib/modules"
+    make -C "$KERNEL_SRC" ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- \
+        INSTALL_MOD_PATH="$OUT_MODS" INSTALL_MOD_STRIP=1 modules_install
+    rm -f "$OUT_MODS/lib/modules/"*/build "$OUT_MODS/lib/modules/"*/source
+
+    IMAGE_PATH="$KERNEL_SRC/arch/arm64/boot/Image"
+    MAINLINE_DTB="$KERNEL_SRC/arch/arm64/boot/dts/qcom/sm8735-xiaomi-yupei-persistent.dtb"
 fi
-
-echo "=== [2/6] Configuring and cross-compiling Image, DTB, and modules ($JOBS jobs) ==="
-cp -f "$REPO_ROOT/configs/yupei-persistent.config" "$KERNEL_SRC/.config"
-make -C "$KERNEL_SRC" ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- olddefconfig
-make -C "$KERNEL_SRC" ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- -j"$JOBS" \
-    Image qcom/sm8735-xiaomi-yupei-persistent.dtb modules
-
-echo "=== [3/6] Installing kernel modules into $OUT_MODS ==="
-rm -rf "$OUT_MODS/lib/modules"
-make -C "$KERNEL_SRC" ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- \
-    INSTALL_MOD_PATH="$OUT_MODS" INSTALL_MOD_STRIP=1 modules_install
-rm -f "$OUT_MODS/lib/modules/"*/build "$OUT_MODS/lib/modules/"*/source
-
-IMAGE_PATH="$KERNEL_SRC/arch/arm64/boot/Image"
-MAINLINE_DTB="$KERNEL_SRC/arch/arm64/boot/dts/qcom/sm8735-xiaomi-yupei-persistent.dtb"
 
 if [ "$SKIP_PACK" -eq 1 ]; then
     echo "Skipping boot image packing (--skip-pack)."
@@ -186,11 +205,6 @@ python3 "$REPO_ROOT/tools/prepare-boot-dtb-yupei.py" \
 BOOT_DTB="$DTB_STAGE/yupei-boot.dtb"
 
 echo "=== [5/6] Building Skyward initramfs-skyward.cpio.lz4 ==="
-GEN_INIT_CPIO="$KERNEL_SRC/usr/gen_init_cpio"
-if [ ! -x "$GEN_INIT_CPIO" ]; then
-    make -C "$KERNEL_SRC" ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- usr/gen_init_cpio
-fi
-
 INITRAMFS_LIST="$OUT_BOOT/initramfs.list"
 cat > "$INITRAMFS_LIST" <<EOF
 dir . 0755 0 0
@@ -228,10 +242,62 @@ slink /bin/cut busybox 0777 0 0
 slink /bin/chmod busybox 0777 0 0
 EOF
 
-"$GEN_INIT_CPIO" "$INITRAMFS_LIST" | lz4 -l -12 --favor-decSpeed -c > "$OUT_BOOT/initramfs-skyward.cpio.lz4"
+pack_cpio_list() {
+    local list_file="$1"
+    local out_lz4="$2"
+    local gen="$KERNEL_SRC/usr/gen_init_cpio"
+    if [ -x "$gen" ]; then
+        "$gen" "$list_file" | lz4 -l -12 --favor-decSpeed -c > "$out_lz4"
+    else
+        # Pure-Python newc CPIO writer (works without kernel source tree)
+        python3 - "$list_file" <<'PY' | lz4 -l -12 --favor-decSpeed -c > "$out_lz4"
+import sys, pathlib
+
+def emit(name, mode, uid, gid, data=b"", rdev_maj=0, rdev_min=0, ino=1):
+    name = name.lstrip("/")
+    if not name or name == ".":
+        return b""
+    nb = name.encode("utf-8") + b"\x00"
+    nlink = 2 if (mode & 0o170000) == 0o040000 else 1
+    hdr = (
+        f"070701{ino:08x}{mode:08x}{uid:08x}{gid:08x}{nlink:08x}"
+        f"{0:08x}{len(data):08x}{0:08x}{0:08x}{rdev_maj:08x}{rdev_min:08x}"
+        f"{len(nb):08x}{0:08x}"
+    ).encode("ascii")
+    out = hdr + nb
+    out += b"\x00" * ((4 - len(out) % 4) % 4)
+    out += data
+    out += b"\x00" * ((4 - len(out) % 4) % 4)
+    return out
+
+ino = 721
+buf = bytearray()
+for raw in pathlib.Path(sys.argv[1]).read_text().splitlines():
+    parts = raw.split()
+    if not parts or parts[0].startswith("#"):
+        continue
+    kind = parts[0]
+    if kind == "dir":
+        buf += emit(parts[1], 0o040000 | int(parts[2], 8), int(parts[3]), int(parts[4]), ino=ino)
+    elif kind == "nod":
+        t = 0o020000 if parts[5] == "c" else 0o060000
+        buf += emit(parts[1], t | int(parts[2], 8), int(parts[3]), int(parts[4]), rdev_maj=int(parts[6]), rdev_min=int(parts[7]), ino=ino)
+    elif kind == "file":
+        data = pathlib.Path(parts[2]).read_bytes()
+        buf += emit(parts[1], 0o100000 | int(parts[3], 8), int(parts[4]), int(parts[5]), data=data, ino=ino)
+    elif kind == "slink":
+        buf += emit(parts[1], 0o120000 | int(parts[3], 8), int(parts[4]), int(parts[5]), data=parts[2].encode("utf-8"), ino=ino)
+    ino += 1
+buf += emit("TRAILER!!!", 0, 0, 0, ino=0)
+sys.stdout.buffer.write(buf)
+PY
+    fi
+}
+
+pack_cpio_list "$INITRAMFS_LIST" "$OUT_BOOT/initramfs-skyward.cpio.lz4"
 
 printf 'dir . 0755 0 0\n' > "$OUT_BOOT/vendor-empty.list"
-"$GEN_INIT_CPIO" "$OUT_BOOT/vendor-empty.list" | lz4 -l -12 --favor-decSpeed -c > "$OUT_BOOT/vendor-ramdisk-empty.cpio.lz4"
+pack_cpio_list "$OUT_BOOT/vendor-empty.list" "$OUT_BOOT/vendor-ramdisk-empty.cpio.lz4"
 printf 'yupei.boot=skyward\n' > "$OUT_BOOT/vendor-bootconfig.txt"
 
 echo "=== [6/6] Packing & AVB-signing Boot Image v4 trio (boot, init_boot, vendor_boot) ==="

@@ -66,7 +66,11 @@ xiaomi-pad8-ubuntu/
 
 ---
 
+> **Quick Links**: [Fast Installation Guide (Prebuilt Open-Source Release Kit)](docs/INSTALL_EN.md) · [Skyward Recovery v0.6.1](https://github.com/Denverzzq/skyward-pad8-main/releases/tag/v0.6.1) · [Engineering Docs](docs/yupei-porting-plan.md)
+
 ## 3. Build From Source & Install Guide
+
+> **Fast Path (Recommended — No Cross-Compiler Needed)**: Download the prebuilt open-source Release archives from [Releases](https://github.com/Denverzzq/xiaomi-pad8-ubuntu/releases) and run `tools/extract-firmware.sh` + `tools/pack-from-release.sh` (~3 min). See **[docs/INSTALL_EN.md](docs/INSTALL_EN.md)**. Below are the full from-source cross-compilation steps.
 
 > **Host Requirements**: Linux x86_64 (Ubuntu 24.04 or WSL2 Ubuntu 24.04 on ext4 with at least `40 GiB` free space).
 
