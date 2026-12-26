@@ -302,6 +302,14 @@ $SUDO chown -R root:root "$FW"
 echo "=== [4/7] Installing Mesa 26.2.6, Audio, Touch, Bluetooth, Sensors ==="
 $SUDO tar -xzf "$MESA_TARBALL" -C "$ROOTFS"
 $SUDO rm -f "$ROOTFS/usr/share/vulkan/icd.d/freedreno_icd.aarch64.json"
+# Pin stock Ubuntu Mesa packages to prevent `apt upgrade` from overwriting LLVM-free Mesa 26.2.6
+$SUDO mkdir -p "$ROOTFS/etc/apt/preferences.d"
+cat << 'MESAPINEOF' | $SUDO tee "$ROOTFS/etc/apt/preferences.d/99-yupei-hold-mesa" >/dev/null
+Package: libegl-mesa0 libgbm1 libgl1-mesa-dri libglx-mesa0 mesa-libgallium mesa-vulkan-drivers mesa-va-drivers mesa-vdpau-drivers
+Pin: release *
+Pin-Priority: -1
+MESAPINEOF
+$SUDO chmod 0644 "$ROOTFS/etc/apt/preferences.d/99-yupei-hold-mesa"
 
 # Oryon LLVM generic shim
 $SUDO cp -a "$SHIM_OUT" "$ROOTFS/usr/local/libexec/piano/libyupei-llvm-generic.so"
