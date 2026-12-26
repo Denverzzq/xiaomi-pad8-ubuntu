@@ -561,6 +561,13 @@ HandleLidSwitch=suspend
 HandleLidSwitchExternalPower=suspend
 LOGEOF
 
+# Under Qualcomm Gunyah EL2 hypervisor, systemd-hostnamed defaults Chassis to "vm",
+# which makes GNOME gsd-media-keys ignore power-button-action='suspend' and force poweroff.
+# Pin CHASSIS=convertible so short power-button press suspends cleanly and Settings shows it.
+if ! grep -q '^CHASSIS=' "$ROOTFS/etc/machine-info" 2>/dev/null; then
+    printf 'CHASSIS=convertible\n' | $SUDO tee -a "$ROOTFS/etc/machine-info" >/dev/null
+fi
+
 cat << 'TOEOF' | $SUDO tee "$ROOTFS/etc/systemd/system.conf.d/50-yupei-timeouts.conf" >/dev/null
 [Manager]
 DefaultTimeoutStopSec=10s
