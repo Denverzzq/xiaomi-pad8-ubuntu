@@ -1,0 +1,290 @@
+From 01dd8f852c509c3105e1d5711fbd3b38f49bd028 Mon Sep 17 00:00:00 2001
+From: yupei-dev <yupei-dev@localhost>
+Date: Tue, 29 Dec 2026 18:06:53 +0800
+Subject: [PATCH] wifi: ath12k: guard WCN7750 post-cal RF cycle and validate
+ BAR bounds
+
+Harden the integrated WCN7750 Hybrid-AHB driver against duplicate
+post-calibration RF power cycles and out-of-bounds BAR register access:
+
+1. Serialize QMI_WLFW_ICNSS_FW_READY_IND_V01 (0x0021) through a dedicated
+   ATH12K_QMI_EVENT_ICNSS_FW_READY workqueue event and gate the one-shot
+   post-calibration RF rail cycle on qmi->cal_rf_cycle_pending (set only
+   when cold-boot calibration completes and cleared immediately on
+   consumption, SSR SERVER_EXIT, or calibration error). This avoids
+   unsynchronized qmi->cal_done writes from QMI RX context, prevents
+   spurious RF power cycles or duplicate recovery triggers on subsequent
+   0x0021/0x0038 indications, and resets cal_running on WPSS crash.
+2. Require resp.bar_size >= 0x200000 (ATH12K_WCN7750_BAR_MIN_SIZE) in
+   ath12k_qmi_device_info_send() and publish ab->mem_len before ab->mem.
+3. Stop silently aliasing unmapped or high-bit-wrapped windows to BAR
+   window 0 in ath12k_ahb_hybrid_window_addr(): decode window without the
+   & 0x3f mask, bounds-check mapped_off against ab->mem_len, and drop
+   invalid reads/writes with a ratelimited warning instead of corrupting
+   unrelated registers.
+---
+ drivers/net/wireless/ath/ath12k/ahb.c | 67 ++++++++++++++++++---------
+ drivers/net/wireless/ath/ath12k/qmi.c | 49 ++++++++++++++------
+ drivers/net/wireless/ath/ath12k/qmi.h |  3 ++
+ 3 files changed, 84 insertions(+), 35 deletions(-)
+
+diff --git a/drivers/net/wireless/ath/ath12k/ahb.c b/drivers/net/wireless/ath/ath12k/ahb.c
+index e6311e591..2e3e7bb47 100644
+--- a/drivers/net/wireless/ath/ath12k/ahb.c
++++ b/drivers/net/wireless/ath/ath12k/ahb.c
+@@ -816,46 +816,71 @@ static const struct ath12k_hybrid_msi_user ath12k_wcn7750_msi_users[] = {
+ static inline void __iomem *
+ ath12k_ahb_hybrid_window_addr(struct ath12k_base *ab, u32 offset)
+ {
+-	u32 window = (offset >> 19) & 0x3f;
+-	u32 base;
++	u32 window = offset >> 19;
++	u32 mapped_off;
+ 
+-	if (offset < 0x80000)
+-		return ab->mem + offset;
++	if (offset < 0x80000) {
++		mapped_off = offset;
++	} else {
++		u32 base;
++
++		switch (window) {
++		case 0x14: /* UMAC / DP (0x00A00000) */
++			base = 0x80000;
++			break;
++		case 0x37: /* CE (0x01B80000) */
++			base = 0x100000;
++			break;
++		case 0x02: /* CMEM (0x00100000) */
++			base = 0x180000;
++			break;
++		default:
++			dev_warn_ratelimited(ab->dev,
++					     "wcn7750 unmapped register window 0x%x (off=0x%x)\n",
++					     window, offset);
++			return NULL;
++		}
+ 
+-	switch (window) {
+-	case 0x14: /* UMAC / DP (0x00A00000) */
+-		base = 0x80000;
+-		break;
+-	case 0x37: /* CE (0x01B80000) */
+-		base = 0x100000;
+-		break;
+-	case 0x02: /* CMEM (0x00100000) */
+-		base = 0x180000;
+-		break;
+-	default:
+-		ath12k_warn(ab, "wcn7750 unmapped register window 0x%x (off=0x%x)\n",
+-			    window, offset);
+-		return ab->mem + (offset & 0x7ffff);
++		mapped_off = base + (offset & 0x7ffff);
+ 	}
+ 
+-	return ab->mem + base + (offset & 0x7ffff);
++	if (ab->mem_len < sizeof(u32) || mapped_off > ab->mem_len - sizeof(u32)) {
++		dev_warn_ratelimited(ab->dev,
++				     "wcn7750 register offset 0x%x (mapped 0x%x) exceeds bar_size 0x%lx\n",
++				     offset, mapped_off, ab->mem_len);
++		return NULL;
++	}
++
++	return ab->mem + mapped_off;
+ }
+ 
+ static u32 ath12k_ahb_hybrid_read32(struct ath12k_base *ab, u32 offset)
+ {
++	void __iomem *addr;
++
+ 	if (WARN_ON_ONCE(!ab->mem))
+ 		return 0;
+ 
+-	return ioread32(ath12k_ahb_hybrid_window_addr(ab, offset));
++	addr = ath12k_ahb_hybrid_window_addr(ab, offset);
++	if (!addr)
++		return 0;
++
++	return ioread32(addr);
+ }
+ 
+ static void ath12k_ahb_hybrid_write32(struct ath12k_base *ab, u32 offset,
+ 				      u32 value)
+ {
++	void __iomem *addr;
++
+ 	if (WARN_ON_ONCE(!ab->mem))
+ 		return;
+ 
+-	iowrite32(value, ath12k_ahb_hybrid_window_addr(ab, offset));
++	addr = ath12k_ahb_hybrid_window_addr(ab, offset);
++	if (!addr)
++		return;
++
++	iowrite32(value, addr);
+ }
+ 
+ static void ath12k_ahb_hybrid_get_msi_address(struct ath12k_base *ab,
+diff --git a/drivers/net/wireless/ath/ath12k/qmi.c b/drivers/net/wireless/ath/ath12k/qmi.c
+index db17973e5..6c471afdb 100644
+--- a/drivers/net/wireless/ath/ath12k/qmi.c
++++ b/drivers/net/wireless/ath/ath12k/qmi.c
+@@ -4193,17 +4193,26 @@ static int ath12k_qmi_device_info_send(struct ath12k_base *ab)
+ 		return -EINVAL;
+ 	}
+ 
++	if (resp.bar_size < ATH12K_WCN7750_BAR_MIN_SIZE) {
++		ath12k_warn(ab, "qmi device info bar_size 0x%x smaller than required 0x%x\n",
++			    resp.bar_size, ATH12K_WCN7750_BAR_MIN_SIZE);
++		return -EINVAL;
++	}
++
+ 	ath12k_info(ab, "qmi device info: bar_addr=0x%llx bar_size=0x%x\n",
+ 		    resp.bar_addr, resp.bar_size);
+ 
+ 	if (!ab->mem) {
+-		ab->mem = devm_ioremap(ab->dev, resp.bar_addr, resp.bar_size);
+-		if (!ab->mem) {
++		void __iomem *mem;
++
++		mem = devm_ioremap(ab->dev, resp.bar_addr, resp.bar_size);
++		if (!mem) {
+ 			ath12k_err(ab, "failed to ioremap bar 0x%llx size 0x%x\n",
+ 				   resp.bar_addr, resp.bar_size);
+ 			return -ENOMEM;
+ 		}
+ 		ab->mem_len = resp.bar_size;
++		ab->mem = mem;
+ 	}
+ 
+ 	return 0;
+@@ -4342,9 +4351,6 @@ static void ath12k_qmi_msg_fw_ready_cb(struct qmi_handle *qmi_hdl,
+ 	ath12k_qmi_driver_event_post(qmi, ATH12K_QMI_EVENT_FW_READY, NULL);
+ }
+ 
+-/* WLFW CAL_DONE_IND, shared with cnss2 and WCN7750. The optional
+- * upload length only applies to hosts persisting a calibration file.
+- */
+ static void ath12k_qmi_msg_icnss_fw_ready_cb(struct qmi_handle *qmi_hdl,
+ 					     struct sockaddr_qrtr *sq,
+ 					     struct qmi_txn *txn,
+@@ -4353,21 +4359,19 @@ static void ath12k_qmi_msg_icnss_fw_ready_cb(struct qmi_handle *qmi_hdl,
+ 	struct ath12k_qmi *qmi = container_of(qmi_hdl, struct ath12k_qmi, handle);
+ 	struct ath12k_base *ab = qmi->ab;
+ 
+-	ath12k_info(ab, "qmi icnss fw ready indication (0x0021) received (cal_done=%u)\n",
+-		    qmi->cal_done);
+-	if (ab->hw_rev == ATH12K_HW_WCN7750_HW10 && qmi->cal_done)
+-		ath12k_qmi_driver_event_post(qmi, ATH12K_QMI_EVENT_FW_READY, NULL);
++	ath12k_info(ab, "qmi icnss fw ready indication (0x0021) received\n");
++	if (ab->hw_rev == ATH12K_HW_WCN7750_HW10)
++		ath12k_qmi_driver_event_post(qmi, ATH12K_QMI_EVENT_ICNSS_FW_READY, NULL);
+ }
+ 
++/* WLFW CAL_DONE_IND, shared with cnss2 and WCN7750. The optional
++ * upload length only applies to hosts persisting a calibration file.
++ */
+ static void ath12k_qmi_msg_cal_done_cb(struct qmi_handle *handle,
+ 				       struct sockaddr_qrtr *sq,
+ 				       struct qmi_txn *txn, const void *data)
+ {
+ 	struct ath12k_qmi *qmi = container_of(handle, struct ath12k_qmi, handle);
+-	struct ath12k_base *ab = qmi->ab;
+-
+-	if (ab->hw_rev == ATH12K_HW_WCN7750_HW10)
+-		qmi->cal_done = 1;
+ 
+ 	ath12k_qmi_driver_event_post(qmi, ATH12K_QMI_EVENT_CAL_DONE, NULL);
+ }
+@@ -4511,6 +4515,8 @@ static void ath12k_qmi_driver_event_work(struct work_struct *work)
+ 			break;
+ 		case ATH12K_QMI_EVENT_SERVER_EXIT:
+ 			set_bit(ATH12K_FLAG_CRASH_FLUSH, &ab->dev_flags);
++			qmi->cal_running = false;
++			qmi->cal_rf_cycle_pending = false;
+ 			break;
+ 		case ATH12K_QMI_EVENT_REQUEST_MEM:
+ 			ret = ath12k_qmi_event_mem_request(qmi);
+@@ -4529,6 +4535,7 @@ static void ath12k_qmi_driver_event_work(struct work_struct *work)
+ 				ath12k_info(ab, "cold boot calibration completed, waiting for icnss fw ready\n");
+ 				qmi->cal_running = false;
+ 				qmi->cal_done = 1;
++				qmi->cal_rf_cycle_pending = true;
+ 				break;
+ 			}
+ 			ath12k_info(ab, "cold boot calibration completed, cycling radio for mission mode\n");
+@@ -4542,6 +4549,15 @@ static void ath12k_qmi_driver_event_work(struct work_struct *work)
+ 			if (ret < 0)
+ 				goto cal_error;
+ 			break;
++		case ATH12K_QMI_EVENT_ICNSS_FW_READY:
++			if (ab->hw_rev != ATH12K_HW_WCN7750_HW10 ||
++			    !qmi->cal_rf_cycle_pending) {
++				ath12k_dbg(ab, ATH12K_DBG_QMI,
++					   "ignoring icnss fw ready (cal_done=%u rf_cycle_pending=%u)\n",
++					   qmi->cal_done, qmi->cal_rf_cycle_pending);
++				break;
++			}
++			fallthrough;
+ 		case ATH12K_QMI_EVENT_FW_READY:
+ 			if (!qmi->cal_done &&
+ 			    (ab->hw_rev == ATH12K_HW_WCN7750_HW10 ||
+@@ -4559,6 +4575,7 @@ static void ath12k_qmi_driver_event_work(struct work_struct *work)
+ 			}
+ 			clear_bit(ATH12K_FLAG_QMI_FAIL, &ab->dev_flags);
+ 			if (test_bit(ATH12K_FLAG_QMI_FW_READY_COMPLETE, &ab->dev_flags)) {
++				qmi->cal_rf_cycle_pending = false;
+ 				if (ab->is_reset)
+ 					ath12k_hal_dump_srng_stats(ab);
+ 
+@@ -4569,7 +4586,9 @@ static void ath12k_qmi_driver_event_work(struct work_struct *work)
+ 
+ 			clear_bit(ATH12K_FLAG_CRASH_FLUSH,
+ 				  &ab->dev_flags);
+-			if (ab->hw_rev == ATH12K_HW_WCN7750_HW10 && qmi->cal_done) {
++			if (ab->hw_rev == ATH12K_HW_WCN7750_HW10 &&
++			    qmi->cal_rf_cycle_pending) {
++				qmi->cal_rf_cycle_pending = false;
+ 				ath12k_info(ab, "cycling WCN7750 RF rails after cold boot calibration\n");
+ 				ath12k_hif_power_down(ab, true);
+ 				msleep(50);
+@@ -4594,6 +4613,8 @@ static void ath12k_qmi_driver_event_work(struct work_struct *work)
+ 		}
+ 		goto skip;
+ cal_error:
++		qmi->cal_running = false;
++		qmi->cal_rf_cycle_pending = false;
+ 		ath12k_warn(ab, "cold boot calibration transition failed: %d\n", ret);
+ 		set_bit(ATH12K_FLAG_QMI_FAIL, &ab->dev_flags);
+ skip:
+diff --git a/drivers/net/wireless/ath/ath12k/qmi.h b/drivers/net/wireless/ath/ath12k/qmi.h
+index 9722bf106..306779520 100644
+--- a/drivers/net/wireless/ath/ath12k/qmi.h
++++ b/drivers/net/wireless/ath/ath12k/qmi.h
+@@ -69,6 +69,7 @@ enum ath12k_qmi_event_type {
+ 	ATH12K_QMI_EVENT_POWER_DOWN,
+ 	ATH12K_QMI_EVENT_HOST_CAP,
+ 	ATH12K_QMI_EVENT_CAL_DONE,
++	ATH12K_QMI_EVENT_ICNSS_FW_READY,
+ 	ATH12K_QMI_EVENT_MAX,
+ };
+ 
+@@ -150,6 +151,7 @@ struct ath12k_qmi {
+ 	u32 target_mem_mode;
+ 	bool target_mem_delayed;
+ 	bool cal_running;
++	bool cal_rf_cycle_pending;
+ 	u8 cal_done;
+ 
+ 	/* protected with struct ath12k_qmi::event_lock */
+@@ -548,6 +550,7 @@ struct qmi_wlanfw_qdss_download_resp_msg_v01 {
+ #define QMI_WLANFW_M3_INFO_REQ_V01		0x003C
+ #define QMI_WLANFW_DEVICE_INFO_REQ_V01			0x004C
+ #define QMI_WLANFW_DEVICE_INFO_REQ_MSG_V01_MAX_LEN	0
++#define ATH12K_WCN7750_BAR_MIN_SIZE			0x200000
+ 
+ struct qmi_wlanfw_device_info_req_msg_v01 {
+ 	char placeholder;
+-- 
+2.43.0
+
