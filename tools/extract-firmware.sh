@@ -63,41 +63,52 @@ vboot_img = out_dir / "vendor_boot_a.img"
 # 1. Extract yupei board overlay (xiaomi,miboard-id = <0xa 0x0>) from dtbo_a.img
 if dtbo_img.is_file():
     raw = dtbo_img.read_bytes()
-    magic = struct.unpack_from(">I", raw, 0)[0]
     found_dtbo = False
-    if magic == 0xd7b7ab1e:
-        # Android DTBO table v0/v1 (big-endian)
-        _, total_sz, hdr_sz, entry_sz, entry_cnt, entry_off = struct.unpack_from(">IIIIII", raw, 0)
-        for i in range(entry_cnt):
-            e_off = entry_off + i * entry_sz
-            dt_sz, dt_off = struct.unpack_from(">II", raw, e_off)
-            blob = raw[dt_off : dt_off + dt_sz]
-            try:
-                fdt = libfdt.Fdt(blob)
-                if fdt.getprop(0, "xiaomi,miboard-id").as_uint32_list() == [0xa, 0]:
-                    (out_dir / "yupei-dtbo.dtbo").write_bytes(blob)
-                    print(f"  [OK] Extracted yupei-dtbo.dtbo (entry #{i}, {len(blob)} bytes)")
-                    found_dtbo = True
+    if len(raw) < 24:
+        print(f"  [WARN] dtbo_a.img is too small ({len(raw)} bytes); skipping DTBO extraction", file=sys.stderr)
+    else:
+        magic = struct.unpack_from(">I", raw, 0)[0]
+        if magic == 0xd7b7ab1e:
+            # Android DTBO table v0/v1 (big-endian)
+            _, total_sz, hdr_sz, entry_sz, entry_cnt, entry_off = struct.unpack_from(">IIIIII", raw, 0)
+            for i in range(entry_cnt):
+                e_off = entry_off + i * entry_sz
+                if e_off + 8 > len(raw):
                     break
-            except Exception:
-                continue
-    elif magic == 0xd00dfeed:
-        (out_dir / "yupei-dtbo.dtbo").write_bytes(raw)
-        print(f"  [OK] Copied raw yupei-dtbo.dtbo ({len(raw)} bytes)")
-        found_dtbo = True
-    if not found_dtbo:
-        print("  [WARN] Could not locate xiaomi,miboard-id=<0xa 0x0> entry in dtbo_a.img", file=sys.stderr)
+                dt_sz, dt_off = struct.unpack_from(">II", raw, e_off)
+                if dt_off + dt_sz > len(raw):
+                    continue
+                blob = raw[dt_off : dt_off + dt_sz]
+                try:
+                    fdt = libfdt.Fdt(blob)
+                    if fdt.getprop(0, "xiaomi,miboard-id").as_uint32_list() == [0xa, 0]:
+                        (out_dir / "yupei-dtbo.dtbo").write_bytes(blob)
+                        print(f"  [OK] Extracted yupei-dtbo.dtbo (entry #{i}, {len(blob)} bytes)")
+                        found_dtbo = True
+                        break
+                except Exception:
+                    continue
+        elif magic == 0xd00dfeed:
+            (out_dir / "yupei-dtbo.dtbo").write_bytes(raw)
+            print(f"  [OK] Copied raw yupei-dtbo.dtbo ({len(raw)} bytes)")
+            found_dtbo = True
+        if not found_dtbo:
+            print("  [WARN] Could not locate xiaomi,miboard-id=<0xa 0x0> entry in dtbo_a.img", file=sys.stderr)
 
 # 2. Extract stock base DTB from vendor_boot_a.img (Boot Image v3/v4 VNDRBOOT)
 if vboot_img.is_file():
     raw = vboot_img.read_bytes()
-    if raw[:8] == b"VNDRBOOT":
+    if len(raw) >= 2104 and raw[:8] == b"VNDRBOOT":
         hdr_ver, page_sz, _, _, vrs = struct.unpack_from("<IIIII", raw, 8)
         hdr_sz, dtb_sz = struct.unpack_from("<II", raw, 2096)
-        def align(n, p):
-            return ((n + p - 1) // p) * p
-        dtb_off = align(hdr_sz, page_sz) + align(vrs, page_sz)
-        dtb_region = raw[dtb_off : dtb_off + dtb_sz]
+        if page_sz == 0:
+            print("  [WARN] vendor_boot_a.img has page_size=0; skipping", file=sys.stderr)
+            dtb_region = b""
+        else:
+            def align(n, p):
+                return ((n + p - 1) // p) * p
+            dtb_off = align(hdr_sz, page_sz) + align(vrs, page_sz)
+            dtb_region = raw[dtb_off : dtb_off + dtb_sz]
         # Walk concatenated FDTs in dtb_region and strictly pick SM8735P (TunaP, msm-id 0x2b6)
         pos = 0
         chosen = None
@@ -131,7 +142,7 @@ if vboot_img.is_file():
         else:
             print("  [WARN] Could not find FDT with qcom,msm-id/qcom,board-id in vendor_boot_a.img", file=sys.stderr)
     else:
-        print("  [WARN] vendor_boot_a.img does not have VNDRBOOT magic", file=sys.stderr)
+        print(f"  [WARN] vendor_boot_a.img is invalid/truncated ({len(raw)} bytes) or lacks VNDRBOOT magic", file=sys.stderr)
 PYEOF
 }
 
@@ -140,11 +151,12 @@ map_wcn7750_wifi_files() {
     local src="$fw_dir/qcom/sm8735/yupei"
     local dst="$fw_dir/ath12k/WCN7750/hw1.0"
     mkdir -p "$dst"
-    [ -f "$src/regdb_xiaomi.bin" ] && cp -f "$src/regdb_xiaomi.bin" "$dst/regdb.bin"
-    [ -f "$src/bd_p82.elf" ] && cp -f "$src/bd_p82.elf" "$dst/board.bin"
-    [ -f "$src/phy_ucode.elf" ] && cp -f "$src/phy_ucode.elf" "$dst/m3.bin"
-    [ -f "$src/aux_ucode.elf" ] && cp -f "$src/aux_ucode.elf" "$dst/aux_ucode.bin"
-    [ -f "$src/qdss_trace_config_perf_v1.cfg" ] && cp -f "$src/qdss_trace_config_perf_v1.cfg" "$dst/qdss.cfg"
+    if [ -f "$src/regdb_xiaomi.bin" ]; then cp -f "$src/regdb_xiaomi.bin" "$dst/regdb.bin"; fi
+    if [ -f "$src/bd_p82.elf" ]; then cp -f "$src/bd_p82.elf" "$dst/board.bin"; fi
+    if [ -f "$src/phy_ucode.elf" ]; then cp -f "$src/phy_ucode.elf" "$dst/m3.bin"; fi
+    if [ -f "$src/aux_ucode.elf" ]; then cp -f "$src/aux_ucode.elf" "$dst/aux_ucode.bin"; fi
+    if [ -f "$src/qdss_trace_config_perf_v1.cfg" ]; then cp -f "$src/qdss_trace_config_perf_v1.cfg" "$dst/qdss.cfg"; fi
+    return 0
 }
 
 maybe_extract_thp_calibration() {
@@ -186,14 +198,21 @@ maybe_extract_thp_calibration() {
 adb_pull_root_file() {
     local remote="$1"
     local local_dst="$2"
+    local tmp_dst="${local_dst}.part"
     mkdir -p "$(dirname "$local_dst")"
-    if adb pull "$remote" "$local_dst" >/dev/null 2>&1; then
+    rm -f "$tmp_dst"
+    if adb pull "$remote" "$tmp_dst" >/dev/null 2>&1 && [ -s "$tmp_dst" ]; then
+        mv -f "$tmp_dst" "$local_dst"
         return 0
     fi
-    # Fallback via su -c cat for root-protected files/partitions
+    rm -f "$tmp_dst"
+    # Fallback via su -c cat for root-protected files/partitions (redirect remote stderr to avoid corrupting binary stream)
     if adb shell "su -c 'test -r \"$remote\"'" >/dev/null 2>&1; then
-        adb exec-out "su -c 'cat \"$remote\"'" > "$local_dst"
-        return 0
+        if adb exec-out "su -c 'cat \"$remote\" 2>/dev/null'" > "$tmp_dst" && [ -s "$tmp_dst" ]; then
+            mv -f "$tmp_dst" "$local_dst"
+            return 0
+        fi
+        rm -f "$tmp_dst"
     fi
     return 1
 }
@@ -203,11 +222,15 @@ adb_pull_root_dir() {
     local local_dir="$2"
     mkdir -p "$local_dir"
     if adb shell "su -c 'test -d \"$remote_dir\"'" >/dev/null 2>&1; then
-        adb exec-out "su -c 'tar -cf - -C \"$remote_dir\" .'" | tar -xf - -C "$local_dir"
-        return 0
+        if adb exec-out "su -c 'tar -cf - -C \"$remote_dir\" . 2>/dev/null'" | tar -xf - -C "$local_dir"; then
+            return 0
+        fi
+        return 1
     elif adb shell "test -d \"$remote_dir\"" >/dev/null 2>&1; then
-        adb exec-out "tar -cf - -C \"$remote_dir\" ." | tar -xf - -C "$local_dir"
-        return 0
+        if adb exec-out "tar -cf - -C \"$remote_dir\" . 2>/dev/null" | tar -xf - -C "$local_dir"; then
+            return 0
+        fi
+        return 1
     fi
     return 1
 }
@@ -238,11 +261,21 @@ run_from_adb() {
         exit 1
     fi
 
-    echo "[1/7] Dumping stock dtbo_a and vendor_boot_a partitions..."
-    adb_pull_root_file "/dev/block/by-name/dtbo_a" "$OUT_DIR/stock-dt/dtbo_a.img" || \
-        echo "  [WARN] Failed to dump dtbo_a (root required)" >&2
-    adb_pull_root_file "/dev/block/by-name/vendor_boot_a" "$OUT_DIR/stock-dt/vendor_boot_a.img" || \
-        echo "  [WARN] Failed to dump vendor_boot_a (root required)" >&2
+    local slot_suffix
+    slot_suffix="$(adb shell getprop ro.boot.slot_suffix | tr -d '\r\n')"
+    case "$slot_suffix" in
+        _a|_b) ;;
+        "")    slot_suffix="_a" ;;
+        *)
+            echo "  [WARN] Unexpected ro.boot.slot_suffix='$slot_suffix'; defaulting to _a" >&2
+            slot_suffix="_a"
+            ;;
+    esac
+    echo "[1/7] Dumping active-slot stock dtbo${slot_suffix} and vendor_boot${slot_suffix} partitions..."
+    adb_pull_root_file "/dev/block/by-name/dtbo${slot_suffix}" "$OUT_DIR/stock-dt/dtbo_a.img" || \
+        echo "  [WARN] Failed to dump dtbo${slot_suffix} (root required)" >&2
+    adb_pull_root_file "/dev/block/by-name/vendor_boot${slot_suffix}" "$OUT_DIR/stock-dt/vendor_boot_a.img" || \
+        echo "  [WARN] Failed to dump vendor_boot${slot_suffix} (root required)" >&2
     extract_dtbs_from_images "$OUT_DIR/stock-dt"
 
     echo "[2/7] Pulling ADSP, WPSS, GPU ZAP, VPU, and WCN7750 Wi-Fi firmware from /vendor/firmware_mnt/image..."
@@ -313,14 +346,16 @@ extract_vfat_image() {
     elif command -v mcopy >/dev/null 2>&1; then
         mcopy -s -n -i "$img" ::/* "$dst/"
     else
-        local mnt
+        local mnt rc=0
         mnt="$(mktemp -d)"
-        trap 'sudo umount "$mnt" 2>/dev/null || true; rmdir "$mnt" 2>/dev/null || true' RETURN
-        sudo mount -o ro,loop "$img" "$mnt"
-        cp -a "$mnt/." "$dst/"
-        sudo umount "$mnt"
-        rmdir "$mnt"
-        trap - RETURN
+        if sudo mount -o ro,loop "$img" "$mnt"; then
+            cp -a "$mnt/." "$dst/" || rc=$?
+            sudo umount "$mnt" || true
+        else
+            rc=$?
+        fi
+        rmdir "$mnt" 2>/dev/null || true
+        return "$rc"
     fi
 }
 

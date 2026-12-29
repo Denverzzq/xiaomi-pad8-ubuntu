@@ -81,9 +81,14 @@ cp_en_str = "run with sudo for regmap"
 cp_mode_str = cp_type
 tdie_str = "run with sudo for regmap"
 reg_path = Path("/sys/kernel/debug/regmap/11-0065/registers")
-if reg_path.exists() and os.access(reg_path, os.R_OK):
+try:
+    reg_text = reg_path.read_text() if reg_path.exists() and os.access(reg_path, os.R_OK) else None
+except OSError:
+    reg_text = None
+
+if reg_text is not None:
     regs = {}
-    for line in reg_path.read_text().splitlines():
+    for line in reg_text.splitlines():
         if ":" in line:
             k, v = line.split(":", 1)
             try:

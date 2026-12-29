@@ -32,9 +32,9 @@ Usage: $(basename "$0") [options]
 
 Options:
   --workdir <dir>        Working directory (default: $WORKDIR)
-  --firmware-dir <dir>   Extracted firmware + stock-dt dir (default: $FIRMWARE_DIR)
-  --out-boot <dir>       Output dir for boot/init_boot/vendor_boot (default: $OUT_BOOT)
-  --out-mods <dir>       Output dir for installed kernel modules (default: $OUT_MODS)
+  --firmware-dir <dir>   Extracted firmware + stock-dt dir (default: \$WORKDIR/firmware)
+  --out-boot <dir>       Output dir for boot/init_boot/vendor_boot (default: \$WORKDIR/out/boot)
+  --out-mods <dir>       Output dir for installed kernel modules (default: \$WORKDIR/out/modules)
   --prebuilt-kernel-dir <dir>
                          Use prebuilt OSS kernel dir (Image, DTB, lib/modules) from Release
                          to skip kernel clone & cross-compilation
@@ -46,6 +46,14 @@ Options:
   -j, --jobs <N>         Parallel build jobs (default: $JOBS)
   -h, --help             Show this help message
 EOF
+}
+
+abspath() {
+    if command -v realpath >/dev/null 2>&1; then
+        realpath -m "$1"
+    else
+        python3 -c 'import os, sys; print(os.path.abspath(sys.argv[1]))' "$1"
+    fi
 }
 
 PREBUILT_KERNEL_DIR="${PREBUILT_KERNEL_DIR:-}"
@@ -68,12 +76,25 @@ while [ $# -gt 0 ]; do
     esac
 done
 
+WORKDIR="$(abspath "$WORKDIR")"
 : "${FIRMWARE_DIR:=$WORKDIR/firmware}"
 : "${KERNEL_SRC:=$WORKDIR/linux-yupei}"
 : "${OUT_BOOT:=$WORKDIR/out/boot}"
 : "${OUT_MODS:=$WORKDIR/out/modules}"
 : "${KEY_DIR:=$WORKDIR/keys}"
 : "${AVB_KEY:=$KEY_DIR/avb-signing.pem}"
+
+FIRMWARE_DIR="$(abspath "$FIRMWARE_DIR")"
+KERNEL_SRC="$(abspath "$KERNEL_SRC")"
+OUT_BOOT="$(abspath "$OUT_BOOT")"
+OUT_MODS="$(abspath "$OUT_MODS")"
+KEY_DIR="$(abspath "$KEY_DIR")"
+AVB_KEY="$(abspath "$AVB_KEY")"
+[ -n "$PREBUILT_KERNEL_DIR" ] && PREBUILT_KERNEL_DIR="$(abspath "$PREBUILT_KERNEL_DIR")"
+[ -n "$MKBOOTIMG" ] && MKBOOTIMG="$(abspath "$MKBOOTIMG")"
+[ -n "$AVBTOOL" ] && AVBTOOL="$(abspath "$AVBTOOL")"
+[ -n "$UFDT_APPLY" ] && UFDT_APPLY="$(abspath "$UFDT_APPLY")"
+[ -n "$BUSYBOX_ARM64" ] && BUSYBOX_ARM64="$(abspath "$BUSYBOX_ARM64")"
 
 mkdir -p "$WORKDIR" "$OUT_BOOT" "$OUT_MODS" "$KEY_DIR"
 
@@ -102,20 +123,31 @@ else
     require_cmd aarch64-linux-gnu-gcc
 
     echo "=== [1/6] Preparing Linux kernel source at $KERNEL_SRC ==="
+    PATCH_LIST=("$REPO_ROOT/patches/kernel/"*.patch)
+    PATCH_SIG="$(sha256sum "${PATCH_LIST[@]}" | sha256sum | awk '{print $1}')"
+    PATCH_STAMP="$KERNEL_SRC/.yupei-patches-sha256"
     if [ ! -d "$KERNEL_SRC/.git" ]; then
         echo "Cloning $UPSTREAM_KERNEL_URL..."
         git clone "$UPSTREAM_KERNEL_URL" "$KERNEL_SRC"
         git -C "$KERNEL_SRC" checkout -b yupei-mainline "$UPSTREAM_KERNEL_BASE"
-        echo "Applying $(ls -1 "$REPO_ROOT/patches/kernel/"*.patch | wc -l) Xiaomi Pad 8 (yupei) kernel patches..."
+        echo "Applying ${#PATCH_LIST[@]} Xiaomi Pad 8 (yupei) kernel patches..."
         git -C "$KERNEL_SRC" -c user.name="yupei-builder" -c user.email="builder@localhost" \
-            am "$REPO_ROOT/patches/kernel/"*.patch
+            am "${PATCH_LIST[@]}"
+        printf '%s\n' "$PATCH_SIG" > "$PATCH_STAMP"
     else
         echo "Using existing kernel checkout at $KERNEL_SRC (HEAD=$(git -C "$KERNEL_SRC" rev-parse --short HEAD))."
-        if [ ! -f "$KERNEL_SRC/arch/arm64/boot/dts/qcom/sm8735-xiaomi-yupei-persistent.dts" ]; then
-            echo "Applying Xiaomi Pad 8 (yupei) kernel patches onto $UPSTREAM_KERNEL_BASE..."
+        CUR_SIG="$(cat "$PATCH_STAMP" 2>/dev/null || true)"
+        if [ "$CUR_SIG" != "$PATCH_SIG" ]; then
+            if [ -n "$(git -C "$KERNEL_SRC" status --porcelain --untracked-files=no)" ]; then
+                echo "ERROR: $KERNEL_SRC has uncommitted changes and patch series changed; commit/stash or remove $KERNEL_SRC." >&2
+                exit 1
+            fi
+            echo "Patch series updated or incomplete — re-applying all ${#PATCH_LIST[@]} patches onto $UPSTREAM_KERNEL_BASE..."
+            git -C "$KERNEL_SRC" am --abort 2>/dev/null || true
             git -C "$KERNEL_SRC" checkout -B yupei-mainline "$UPSTREAM_KERNEL_BASE"
             git -C "$KERNEL_SRC" -c user.name="yupei-builder" -c user.email="builder@localhost" \
-                am "$REPO_ROOT/patches/kernel/"*.patch
+                am "${PATCH_LIST[@]}"
+            printf '%s\n' "$PATCH_SIG" > "$PATCH_STAMP"
         fi
     fi
 

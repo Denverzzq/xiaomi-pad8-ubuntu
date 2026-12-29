@@ -14,10 +14,10 @@ JSON_INCLUDE ?=
 OUT ?= build
 TARGET ?= $(OUT)/yupei-thp-finger
 
-CPPFLAGS += -I$(PIANO_THP_SRC) $(if $(JSON_INCLUDE),-I$(JSON_INCLUDE))
-CXXFLAGS ?= -O2 -std=c++20
-CXXFLAGS += -Wall -Wextra -MMD -MP
-CXXFLAGS += $(if $(JSON_INCLUDE),-ffile-prefix-map=$(JSON_INCLUDE)=/usr/include)
+override CPPFLAGS += -I$(PIANO_THP_SRC) $(if $(JSON_INCLUDE),-I$(JSON_INCLUDE))
+CXXFLAGS ?= -O2
+override CXXFLAGS += -std=c++20 -Wall -Wextra -MMD -MP
+override CXXFLAGS += $(if $(JSON_INCLUDE),-ffile-prefix-map=$(JSON_INCLUDE)=/usr/include)
 LDFLAGS ?= -static
 
 PIANO_MODULES := \

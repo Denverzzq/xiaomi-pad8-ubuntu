@@ -97,8 +97,8 @@ def installed_address(path):
             any(c not in "0123456789abcdefABCDEF" for c in p) for p in parts):
         raise ValueError("Expected one six-octet Bluetooth address in the address file")
     raw = bytes(int(p, 16) for p in parts)
-    if raw in (b"\0" * 6, b"\xff" * 6):
-        raise ValueError("Invalid Bluetooth address")
+    if raw in (b"\0" * 6, b"\xff" * 6) or (raw[0] & 0x01):
+        raise ValueError("Invalid Bluetooth unicast address")
     return raw[::-1]
 
 

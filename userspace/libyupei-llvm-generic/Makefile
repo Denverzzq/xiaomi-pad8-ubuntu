@@ -7,8 +7,9 @@ CROSS_COMPILE ?= aarch64-linux-gnu-
 ifeq ($(origin CC),default)
 CC := $(CROSS_COMPILE)gcc
 endif
-CFLAGS ?= -O2 -Wall -Wextra -fPIC
-LDFLAGS ?= -shared -Wl,--version-script=llvm21.map -Wl,-soname,libyupei-llvm-generic.so
+CFLAGS ?= -O2 -Wall -Wextra
+override CFLAGS += -fPIC
+override LDFLAGS += -shared -Wl,--version-script=llvm21.map -Wl,-soname,libyupei-llvm-generic.so
 TARGET ?= libyupei-llvm-generic.so
 
 .PHONY: all clean

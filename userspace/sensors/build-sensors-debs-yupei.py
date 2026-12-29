@@ -57,8 +57,11 @@ def write_maintscripts(root: Path, unit: str):
     scripts = {
         "postinst": f"""if [ "$1" = configure ]; then
     deb-systemd-helper unmask {unit} >/dev/null || true
-    deb-systemd-helper enable {unit} >/dev/null
-    if [ -d /run/systemd/system ]; then systemctl --system daemon-reload; fi
+    deb-systemd-helper enable {unit} >/dev/null || true
+    if [ -d /run/systemd/system ]; then
+        systemctl --system daemon-reload || true
+        deb-systemd-invoke restart {unit} || true
+    fi
     if command -v udevadm >/dev/null; then udevadm control --reload-rules || true; fi
 fi
 """,
@@ -98,9 +101,13 @@ def build_deb(root: Path, out_dir: Path, name: str, version: str, depends: str,
     files = {
         str(p.relative_to(root)): sha256(p)
         for p in sorted(root.rglob("*"))
-        if p.is_file() and "DEBIAN" not in p.relative_to(root).parts
+        if p.is_file() and not p.is_symlink() and "DEBIAN" not in p.relative_to(root).parts
     }
-    installed = sum(p.stat().st_size for p in root.rglob("*") if p.is_file())
+    installed = sum(
+        p.stat().st_size
+        for p in root.rglob("*")
+        if p.is_file() and not p.is_symlink() and "DEBIAN" not in p.relative_to(root).parts
+    )
     ctrl = root / "DEBIAN"
     (ctrl / "control").write_text(
         f"Package: {name}\nVersion: {version}\nArchitecture: arm64\nSection: misc\nPriority: optional\n"
@@ -131,46 +138,63 @@ def main():
 
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument(
+        "--workdir",
+        type=Path,
+        default=default_work,
+        help="Working directory (default: $WORKDIR or <repo>/work)",
+    )
+    p.add_argument(
         "--ref-repo",
         type=Path,
-        default=default_work / "xiaomipad-8pro-mainline",
-        help="Path to xiaomipad-8pro-mainline checkout (default: $WORKDIR/xiaomipad-8pro-mainline)",
+        default=None,
+        help="Path to xiaomipad-8pro-mainline checkout (default: <workdir>/xiaomipad-8pro-mainline)",
     )
     p.add_argument(
         "--src-cache",
         type=Path,
-        default=default_work / "sensors/src-cache",
-        help="Directory with hexagonrpc.git, libssc.git, iio-sensor-proxy.git",
+        default=None,
+        help="Directory with hexagonrpc.git, libssc.git, iio-sensor-proxy.git (default: <workdir>/sensors/src-cache)",
     )
     p.add_argument(
         "--yupei-sensors-fw",
         type=Path,
-        default=default_work / "firmware/sensors",
-        help="Directory containing odm_etc_sensors and vendor_etc_sensors",
+        default=None,
+        help="Directory containing odm_etc_sensors and vendor_etc_sensors (default: <workdir>/firmware/sensors)",
     )
     p.add_argument(
         "--cross-file",
         type=Path,
-        default=default_work / "mesa/arm64-resolute-cross.ini",
-        help="Meson ARM64 cross-compilation file",
+        default=None,
+        help="Meson ARM64 cross-compilation file (default: <workdir>/mesa/arm64-resolute-cross.ini)",
     )
     p.add_argument(
         "--sysroot",
         type=Path,
-        default=default_work / "mesa/sysroot",
-        help="Ubuntu 26.04 ARM64 sysroot path",
+        default=None,
+        help="Ubuntu 26.04 ARM64 sysroot path (default: <workdir>/mesa/sysroot)",
     )
     p.add_argument(
         "--output",
         type=Path,
-        default=default_work / "out/sensors",
-        help="Output build directory (debs written to <output>/debs)",
+        default=None,
+        help="Output build directory (debs written to <output>/debs; default: <workdir>/out/sensors)",
     )
-    p.add_argument("--meson", default=os.environ.get("MESON", "meson"), help="Path to meson binary")
+    p.add_argument("--meson", default=os.environ.get("MESON", ""), help="Path to meson binary (default: <workdir>/mesa/bin/meson or meson)")
     p.add_argument("--version", default="0.1+20261225.1")
     p.add_argument("--proxy-version", default="3.9+yupei20261225.1")
     p.add_argument("--accel-matrix", default="0, 1, 0; -1, 0, 0; 0, 0, 1")
     a = p.parse_args()
+
+    work = a.workdir.resolve()
+    a.ref_repo = (a.ref_repo or (work / "xiaomipad-8pro-mainline")).resolve()
+    a.src_cache = (a.src_cache or (work / "sensors/src-cache")).resolve()
+    a.yupei_sensors_fw = (a.yupei_sensors_fw or (work / "firmware/sensors")).resolve()
+    a.cross_file = (a.cross_file or (work / "mesa/arm64-resolute-cross.ini")).resolve()
+    a.sysroot = (a.sysroot or (work / "mesa/sysroot")).resolve()
+    a.output = (a.output or (work / "out/sensors")).resolve()
+    if not a.meson:
+        cand_meson = work / "mesa/bin/meson"
+        a.meson = str(cand_meson) if cand_meson.is_file() else "meson"
 
     out = a.output.resolve()
     if out.exists():
@@ -293,13 +317,25 @@ def main():
 
     # Copy yupei stock ODM & vendor configs ONLY (NO persist calibration!)
     odm_src = a.yupei_sensors_fw / "odm_etc_sensors"
-    for f in sorted(odm_src.rglob("*")):
-        if f.is_file():
-            copy_file(f, sensor / "usr/share/yupei/sensors/odm" / f.relative_to(odm_src), 0o444)
     vendor_src = a.yupei_sensors_fw / "vendor_etc_sensors"
+    for label, src_dir in (("odm_etc_sensors", odm_src), ("vendor_etc_sensors", vendor_src)):
+        if not src_dir.is_dir():
+            raise FileNotFoundError(f"Required sensor config directory missing: {src_dir}")
+    odm_count = 0
+    for f in sorted(odm_src.rglob("*")):
+        if f.is_file() and not f.is_symlink():
+            copy_file(f, sensor / "usr/share/yupei/sensors/odm" / f.relative_to(odm_src), 0o444)
+            odm_count += 1
+    vendor_count = 0
     for f in sorted(vendor_src.rglob("*")):
-        if f.is_file() and "javalibs" not in f.parts:
+        if f.is_file() and not f.is_symlink() and "javalibs" not in f.parts:
             copy_file(f, sensor / "usr/share/yupei/sensors/vendor" / f.relative_to(vendor_src), 0o444)
+            vendor_count += 1
+    if odm_count == 0 or vendor_count == 0:
+        raise RuntimeError(
+            f"Incomplete sensor configs under {a.yupei_sensors_fw}: "
+            f"odm_etc_sensors={odm_count} files, vendor_etc_sensors={vendor_count} files"
+        )
     (sensor / "usr/share/yupei/sensors/registry/registry").mkdir(parents=True, exist_ok=True)
 
     # Stage yupei-iio-sensor-proxy

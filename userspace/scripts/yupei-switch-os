@@ -39,36 +39,72 @@ CMD_SLICE = slice(0, 32)
 REC_SLICE = slice(64, 832)
 
 
-def find_partition(name: str, by_name_dir: Path | None = None) -> Path:
-    if by_name_dir is not None:
-        cand = by_name_dir / name
-        if cand.exists():
-            return cand
-        raise FileNotFoundError(f"Partition {name!r} not found in {by_name_dir}")
+def find_partition(name: str) -> Path:
     for cand in (Path("/dev/disk/by-partlabel") / name, Path("/dev/block/by-name") / name):
-        if cand.exists():
-            return cand
+        try:
+            st = os.stat(cand)
+            if stat.S_ISBLK(st.st_mode):
+                return cand
+        except OSError:
+            continue
     for ue in sorted(Path("/sys/class/block").glob("*/uevent")):
         txt = ue.read_text(errors="ignore")
         if f"PARTNAME={name}\n" in txt:
             for line in txt.splitlines():
                 if line.startswith("DEVNAME="):
                     p = Path("/dev") / line.split("=", 1)[1]
-                    if p.exists():
-                        return p
+                    try:
+                        if stat.S_ISBLK(os.stat(p).st_mode):
+                            return p
+                    except OSError:
+                        continue
     raise FileNotFoundError(f"Could not locate PARTNAME={name} block device")
 
 
 def device_size(path: Path) -> int:
     st = os.stat(path)
-    if stat.S_ISBLK(st.st_mode):
-        fd = os.open(str(path), os.O_RDONLY)
-        try:
-            buf = fcntl.ioctl(fd, BLKGETSIZE64, b"\x00" * 8)
-            return struct.unpack("<Q", buf)[0]
-        finally:
-            os.close(fd)
-    return st.st_size
+    if not stat.S_ISBLK(st.st_mode):
+        raise ValueError(f"Refusing non-block device target: {path}")
+    fd = os.open(str(path), os.O_RDONLY)
+    try:
+        buf = fcntl.ioctl(fd, BLKGETSIZE64, b"\x00" * 8)
+        return struct.unpack("<Q", buf)[0]
+    finally:
+        os.close(fd)
+
+
+def write_all(fd: int, data: bytes) -> None:
+    view = memoryview(data)
+    written = 0
+    while written < len(view):
+        n = os.write(fd, view[written:])
+        if n <= 0:
+            raise OSError(f"Short write at byte {written}/{len(view)}")
+        written += n
+
+
+def pwrite_all(fd: int, data: bytes, offset: int) -> None:
+    view = memoryview(data)
+    written = 0
+    while written < len(view):
+        n = os.pwrite(fd, view[written:], offset + written)
+        if n <= 0:
+            raise OSError(f"Short pwrite at offset {offset + written}")
+        written += n
+
+
+def pread_exact(fd: int, length: int, offset: int) -> bytes:
+    chunks: list[bytes] = []
+    pos = offset
+    rem = length
+    while rem > 0:
+        data = os.pread(fd, rem, pos)
+        if not data:
+            raise EOFError(f"Short read at offset {pos} ({length - rem}/{length} bytes)")
+        chunks.append(data)
+        pos += len(data)
+        rem -= len(data)
+    return b"".join(chunks)
 
 
 def drop_cache(fd: int, offset: int = 0, length: int = 0) -> None:
@@ -243,7 +279,7 @@ def atomic_write_toml(path: Path, text: str) -> None:
     tmp = path.with_suffix(".toml.new")
     fd = os.open(str(tmp), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
     try:
-        os.write(fd, text.encode("utf-8"))
+        write_all(fd, text.encode("utf-8"))
         os.fsync(fd)
     finally:
         os.close(fd)
@@ -275,7 +311,6 @@ def build_bcb(raw: bytes, command: str, args: list[str]) -> bytes:
 
 def restore_android_boot_set(
     state_path: Path,
-    by_name_dir: Path | None = None,
     dry_run: bool = False,
 ) -> bool:
     """Restore Android's verified saved boot set from Skyward's Store and update systems.toml.
@@ -338,13 +373,26 @@ def restore_android_boot_set(
 
     resolved_targets: dict[str, Path] = {}
     for key, part_name, _, size, _ in all_parts:
-        dev = find_partition(part_name, by_name_dir)
+        dev = find_partition(part_name)
         actual_sz = device_size(dev)
         if actual_sz != size:
             raise ValueError(f"Partition {part_name} ({dev}) size {actual_sz} != store size {size}")
         resolved_targets[key] = dev
 
-    store_dev = find_partition(str(area["partition"]), by_name_dir)
+    # Pre-serialize and validate both intermediate [switching] and final TOML BEFORE any partition write
+    switching_state = dict(state)
+    switching_state["switching"] = {"to": "installed", "slot": occupied, "saved": False}
+    switching_toml = serialize_state_toml(switching_state)
+    tomllib.loads(switching_toml)
+
+    final_state = dict(state)
+    final_state.pop("occupied", None)
+    final_state.pop("written", None)
+    final_state.pop("switching", None)
+    final_toml = serialize_state_toml(final_state)
+    tomllib.loads(final_toml)
+
+    store_dev = find_partition(str(area["partition"]))
     src_fd = os.open(str(store_dev), os.O_RDONLY)
     try:
         area_verify_header(src_fd, area)
@@ -381,6 +429,9 @@ def restore_android_boot_set(
             print(f"[DRY-RUN] Verified all saved images. Would write: {names} and clear occupied/written.")
             return False
 
+        # Record transactional switching intent matching skyward-systems::switch::switch()
+        atomic_write_toml(state_path, switching_toml)
+
         for key, part_name, within, size, expected in order:
             dst = resolved_targets[key]
             print(f"  Writing {part_name} ({size} B) -> {dst} ...")
@@ -399,15 +450,14 @@ def restore_android_boot_set(
     finally:
         os.close(src_fd)
 
-    state.pop("occupied", None)
-    state.pop("written", None)
-    state.pop("switching", None)
-    atomic_write_toml(state_path, serialize_state_toml(state))
-    print(f"Updated {state_path}: cleared occupied/written (Android is now active).")
+    atomic_write_toml(state_path, final_toml)
+    print(f"Updated {state_path}: cleared occupied/written/switching (Android is now active).")
     return True
 
 
 def write_recovery_bcb(misc: Path, dry_run: bool = False) -> None:
+    if device_size(misc) < BCB_SIZE:
+        raise ValueError(f"Partition {misc} smaller than {BCB_SIZE} bytes")
     if dry_run:
         raw = bytes(BCB_SIZE)
         out = build_bcb(raw, "boot-recovery", [])
@@ -415,16 +465,16 @@ def write_recovery_bcb(misc: Path, dry_run: bool = False) -> None:
         return
     fd = os.open(str(misc), os.O_RDWR)
     try:
-        raw = os.pread(fd, BCB_SIZE, 0)
+        raw = pread_exact(fd, BCB_SIZE, 0)
         new_bcb = build_bcb(raw, "boot-recovery", [])
-        os.pwrite(fd, new_bcb, 0)
+        pwrite_all(fd, new_bcb, 0)
         os.fsync(fd)
     finally:
         os.close(fd)
     print(f"BCB written to {misc} (command=boot-recovery, args=[]).")
 
 
-def mount_metadata_and_restore(dry_run: bool) -> bool:
+def mount_metadata_and_restore(dry_run: bool, unload_f2fs: bool = False) -> bool:
     meta_dev = find_partition("metadata")
     try:
         ud_dev = find_partition("userdata")
@@ -433,6 +483,7 @@ def mount_metadata_and_restore(dry_run: bool) -> bool:
     except FileNotFoundError:
         pass
 
+    f2fs_was_loaded = Path("/sys/module/f2fs").exists()
     subprocess.run(["modprobe", "f2fs"], check=True)
     mnt = Path(tempfile.mkdtemp(prefix="yupei-metadata-"))
     mounted = False
@@ -448,6 +499,8 @@ def mount_metadata_and_restore(dry_run: bool) -> bool:
             mnt.rmdir()
         except OSError:
             pass
+        if unload_f2fs and not f2fs_was_loaded:
+            subprocess.run(["modprobe", "-r", "f2fs"], check=False)
 
 
 def main() -> int:
@@ -461,21 +514,17 @@ def main() -> int:
     )
     ap.add_argument("--dry-run", action="store_true", help="Verify Store & metadata read-only; do not write or reboot")
     ap.add_argument("--no-reboot", action="store_true", help="Perform restore/BCB update without rebooting")
-    ap.add_argument("--state-file", type=Path, default=None, help=argparse.SUPPRESS)
-    ap.add_argument("--by-name-dir", type=Path, default=None, help=argparse.SUPPRESS)
     ns = ap.parse_args()
 
-    if ns.state_file is None and os.geteuid() != 0:
+    if os.geteuid() != 0:
         print("Error: must run as root (use sudo)", file=sys.stderr)
         return 1
 
-    if ns.state_file is not None:
-        restore_android_boot_set(ns.state_file, by_name_dir=ns.by_name_dir, dry_run=ns.dry_run)
-    else:
-        mount_metadata_and_restore(dry_run=ns.dry_run)
+    unload_f2fs = ns.dry_run or ns.no_reboot
+    mount_metadata_and_restore(dry_run=ns.dry_run, unload_f2fs=unload_f2fs)
 
     if ns.target == "recovery":
-        misc = find_partition("misc", ns.by_name_dir)
+        misc = find_partition("misc")
         write_recovery_bcb(misc, dry_run=ns.dry_run)
 
     if ns.dry_run or ns.no_reboot:

@@ -19,7 +19,7 @@
 1. **宿主机**：Ubuntu 24.04 / WSL2 Ubuntu 24.04（ext4 文件系统，预留至少 `25 GiB` 空间），安装打包基础工具（无需交叉编译器，也无需手动下载 AOSP `mkbootimg`/`avbtool`/`libufdt`/`busybox`，均已随开源套件提供）：
    ```bash
    sudo apt-get update
-   sudo apt-get install -y python3 python3-libfdt lz4 openssl p7zip-full squashfs-tools e2fsprogs qemu-user-static adb fastboot unzip
+   sudo apt-get install -y python3 python3-libfdt lz4 openssl p7zip-full squashfs-tools e2fsprogs libglib2.0-bin qemu-user-static adb fastboot unzip
    ```
 2. **下载本项目最新 Release 开源套件**（放到 `./work/release/`）：
    - `yupei-ubuntu-v1.0.2-kernel-modules.tar.gz`
@@ -77,10 +77,10 @@ cd xiaomi-pad8-ubuntu
      ```bash
      adb push ./work/out/skyward/ubuntu-26.04-yupei-skyward.zip /sdcard/Download/
      ```
-   - 在 Skyward 首页点击 **安装 (Install)**，选择 `/sdcard/Download/ubuntu-26.04-yupei-skyward.zip`，按提示分配根分区大小（建议 `64–100 GiB`），等待写入与校验完成。
+   - 在 Skyward 首页点击 **安装 (Install)**，选择 `/sdcard/Download/ubuntu-26.04-yupei-skyward.zip`，按提示分配根分区大小（最低 `32 GiB`，建议 `64–100 GiB`），等待写入与校验完成。
 3. **启动 Ubuntu 26.04**：
    - 返回 Skyward 首页 → **双系统 (Dual Boot)** → 选择 **Ubuntu 26.04** 并启动；
    - 首次开机自动扩容文件系统并进入桌面初始向导，完成后即可使用全栈硬件（144 Hz / GPU / 触控 / 键盘 / Wi-Fi 7 / 蓝牙 / 四扬声器 / 双摄 / `s2idle` 休眠）。
 4. **一键切换回 HyperOS**：
-   - 双击桌面 **Switch to HyperOS** 图标，或在终端执行 `sudo yupei-switch-os`（或 `sudo yupei-reboot-skyward` 返回 Skyward 菜单）。
+   - 双击桌面 **Switch to HyperOS** 图标，或在终端执行 `sudo yupei-switch-os android`（或 `sudo yupei-switch-android`；执行 `sudo yupei-reboot-skyward` 返回 Skyward 菜单）。
    - 安装成功后，切回 HyperOS 可删除 `/sdcard/Download/ubuntu-26.04-yupei-skyward.zip` 释放约 `3.7 GiB` 空间。

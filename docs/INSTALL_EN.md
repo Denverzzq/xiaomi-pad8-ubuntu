@@ -19,7 +19,7 @@ This guide walks through installing **HyperOS + native Ubuntu 26.04 LTS dual-boo
 1. **Linux Host** (Ubuntu 24.04 or WSL2 Ubuntu 24.04 on ext4 with at least `25 GiB` free space — no cross-compiler or manual AOSP downloads needed; `mkbootimg.py`, `avbtool.py`, `ufdt_apply_overlay`, and static `busybox-aarch64` are bundled inside `userspace-tools`):
    ```bash
    sudo apt-get update
-   sudo apt-get install -y python3 python3-libfdt lz4 openssl p7zip-full squashfs-tools e2fsprogs qemu-user-static adb fastboot unzip
+   sudo apt-get install -y python3 python3-libfdt lz4 openssl p7zip-full squashfs-tools e2fsprogs libglib2.0-bin qemu-user-static adb fastboot unzip
    ```
 2. **Download the Release Open-Source Kit** into `./work/release/`:
    - `yupei-ubuntu-v1.0.2-kernel-modules.tar.gz`
@@ -77,10 +77,10 @@ Output: `./work/out/skyward/ubuntu-26.04-yupei-skyward.zip`.
      ```bash
      adb push ./work/out/skyward/ubuntu-26.04-yupei-skyward.zip /sdcard/Download/
      ```
-   - Tap **Install** in Skyward, select `/sdcard/Download/ubuntu-26.04-yupei-skyward.zip`, choose rootfs size (e.g., `64–100 GiB`), and wait for verification to complete.
+   - Tap **Install** in Skyward, select `/sdcard/Download/ubuntu-26.04-yupei-skyward.zip`, choose rootfs size (minimum `32 GiB`, recommended `64–100 GiB`), and wait for verification to complete.
 3. **Boot Ubuntu 26.04**:
    - Open **Dual Boot** on Skyward's home screen and boot **Ubuntu 26.04**.
    - First boot automatically resizes the root filesystem and launches GNOME initial setup.
 4. **Switch Back to HyperOS Anytime**:
-   - Double-click **Switch to HyperOS** on the desktop, or run `sudo yupei-switch-os` (or `sudo yupei-reboot-skyward` to enter Skyward).
+   - Double-click **Switch to HyperOS** on the desktop, or run `sudo yupei-switch-os android` (or `sudo yupei-switch-android`; run `sudo yupei-reboot-skyward` to enter Skyward).
    - Once verified, you can delete `/sdcard/Download/ubuntu-26.04-yupei-skyward.zip` inside HyperOS to reclaim ~`3.7 GiB`.

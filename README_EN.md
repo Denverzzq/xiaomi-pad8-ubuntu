@@ -81,7 +81,8 @@ sudo apt-get update
 sudo apt-get install -y \
   git bc bison flex libssl-dev libelf-dev dwarves cpio lz4 zstd \
   gcc-aarch64-linux-gnu g++-aarch64-linux-gnu binutils-aarch64-linux-gnu \
-  device-tree-compiler python3 python3-libfdt python3-pip \
+  device-tree-compiler python3 python3-libfdt python3-pip python3-mako python3-yaml \
+  ninja-build pkg-config libwayland-bin patchelf libglib2.0-bin p7zip-full \
   squashfs-tools e2fsprogs alsa-utils m4 nlohmann-json3-dev \
   qemu-user-static adb fastboot openssl curl wget unzip
 ```
@@ -137,7 +138,7 @@ The output package is written to `./work/out/skyward/ubuntu-26.04-yupei-skyward.
 1. Build Skyward Recovery for `yupei` from [Denverzzq/skyward-pad8-main](https://github.com/Denverzzq/skyward-pad8-main) (includes `devices/yupei.toml` and AVB footer preservation).
 2. Back up your stock partitions (`boot_a`, `init_boot_a`, `vendor_boot_a`, `recovery_a`), then flash `fastboot flash recovery_a skyward-yupei-recovery.img`.
 3. Boot into Skyward Recovery, decrypt `userdata` with your lockscreen passcode, push `ubuntu-26.04-yupei-skyward.zip` to `/sdcard/Download/`, install Ubuntu (e.g., `100 GiB` rootfs), and boot **Ubuntu 26.04**.
-4. Use the desktop **Switch to HyperOS** shortcut (or `sudo yupei-switch-os` / `sudo yupei-reboot-skyward`) anytime to switch seamlessly between Ubuntu and HyperOS.
+4. Use the desktop **Switch to HyperOS** shortcut (or `sudo yupei-switch-os android` / `sudo yupei-switch-android` / `sudo yupei-reboot-skyward`) anytime to switch seamlessly between Ubuntu and HyperOS.
 
 ---
 

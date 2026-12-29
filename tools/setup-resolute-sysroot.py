@@ -7,9 +7,11 @@ import lzma
 import os
 from pathlib import Path
 import re
+import shlex
 import shutil
 import subprocess
 import time
+from urllib.parse import urljoin
 import urllib.request
 import zipfile
 
@@ -122,29 +124,25 @@ def main():
     # 1. Install Meson >= 1.5 pure-python wheel if not present
     meson_bin = work / "bin/meson"
     if not meson_bin.exists():
-        print(f"Fetching Meson wheel from {pypi_simple}/meson/ ...", flush=True)
-        html = fetch_bytes(f"{pypi_simple}/meson/").decode("utf-8")
-        wheels = re.findall(r'href="([^"]*meson-1\.[5-9]\.[0-9]+-py3-none-any\.whl)[^"]*"', html)
+        index_url = f"{pypi_simple}/meson/"
+        print(f"Fetching Meson wheel from {index_url} ...", flush=True)
+        html = fetch_bytes(index_url).decode("utf-8")
+        wheels = re.findall(
+            r'href="([^"]*meson-(1\.(?:[5-9]|[1-9][0-9]+)\.[0-9]+)-py3-none-any\.whl)[^"]*"',
+            html,
+        )
         if not wheels:
             raise RuntimeError("No suitable Meson 1.5+ wheel found")
-        whl_href = wheels[-1]
-        if whl_href.startswith("http"):
-            whl_url = whl_href
-        elif whl_href.startswith("/"):
-            from urllib.parse import urlsplit
-            parts = urlsplit(pypi_simple)
-            whl_url = f"{parts.scheme}://{parts.netloc}{whl_href}"
-        elif whl_href.startswith("../../"):
-            from urllib.parse import urlsplit
-            parts = urlsplit(pypi_simple)
-            whl_url = f"{parts.scheme}://{parts.netloc}/" + whl_href.lstrip("./")
-        else:
-            whl_url = f"{pypi_simple}/meson/{whl_href}"
+        wheels.sort(key=lambda item: tuple(int(part) for part in item[1].split(".")))
+        whl_href = wheels[-1][0]
+        whl_url = urljoin(index_url, whl_href)
         whl_path = work / "inputs" / Path(whl_url).name
         whl_path.parent.mkdir(parents=True, exist_ok=True)
         if not whl_path.exists():
             print(f"Downloading {whl_url}", flush=True)
-            whl_path.write_bytes(fetch_bytes(whl_url))
+            part_path = whl_path.with_suffix(whl_path.suffix + ".part")
+            part_path.write_bytes(fetch_bytes(whl_url))
+            part_path.replace(whl_path)
         if meson_dir.exists():
             shutil.rmtree(meson_dir)
         meson_dir.mkdir(parents=True)
@@ -152,7 +150,7 @@ def main():
             zf.extractall(meson_dir)
         meson_bin.parent.mkdir(parents=True, exist_ok=True)
         meson_bin.write_text(
-            f"#!/bin/sh\nPYTHONPATH={meson_dir} exec python3 -m mesonbuild.mesonmain \"$@\"\n"
+            f"#!/bin/sh\nPYTHONPATH={shlex.quote(str(meson_dir))} exec python3 -m mesonbuild.mesonmain \"$@\"\n"
         )
         meson_bin.chmod(0o755)
     ver = subprocess.check_output([str(meson_bin), "--version"], text=True).strip()

@@ -34,6 +34,14 @@ if [ "$(id -u)" -ne 0 ]; then
     SUDO="sudo"
 fi
 
+abspath() {
+    if command -v realpath >/dev/null 2>&1; then
+        realpath -m "$1"
+    else
+        python3 -c 'import os, sys; print(os.path.abspath(sys.argv[1]))' "$1"
+    fi
+}
+
 usage() {
     cat <<EOF
 Usage: $(basename "$0") [options]
@@ -42,15 +50,15 @@ Options:
   --workdir <dir>         Working directory (default: $WORKDIR)
   --ubuntu-iso <path>     Official ubuntu-26.04-desktop-arm64.iso (auto-extracts desktop layers)
   --squashfs <path>       Pre-merged Ubuntu 26.04 ARM64 desktop squashfs (alternative to --ubuntu-iso)
-  --firmware-dir <dir>    Extracted firmware directory (default: $FIRMWARE_DIR)
-  --boot-dir <dir>        Built boot/init_boot/vendor_boot dir (default: $BOOT_DIR)
-  --mods-dir <dir>        Installed kernel modules dir (default: $MODS_SRC)
-  --mesa-tarball <path>   Built Mesa tarball (default: $MESA_TARBALL)
-  --sensors-debs <dir>    Built yupei-sensors*.deb directory (default: $SENSORS_DEBS)
+  --firmware-dir <dir>    Extracted firmware directory (default: \$WORKDIR/firmware)
+  --boot-dir <dir>        Built boot/init_boot/vendor_boot dir (default: \$WORKDIR/out/boot)
+  --mods-dir <dir>        Installed kernel modules dir (default: \$WORKDIR/out/modules)
+  --mesa-tarball <path>   Built Mesa tarball (default: \$WORKDIR/out/mesa/yupei-mesa-26.2.6-arm64.tar.gz)
+  --sensors-debs <dir>    Built yupei-sensors*.deb directory (default: \$WORKDIR/out/sensors/debs)
   --prebuilt-userspace-dir <dir>
                           Use prebuilt OSS userspace dir from Release to skip C/C++/m4 builds
-  --ref-repo <dir>        xiaomipad-8pro-mainline checkout (default: $REF_REPO)
-  --out <dir>             Output directory for Skyward ZIP (default: $OUT_DIR)
+  --ref-repo <dir>        xiaomipad-8pro-mainline checkout (default: \$WORKDIR/xiaomipad-8pro-mainline)
+  --out <dir>             Output directory for Skyward ZIP (default: \$WORKDIR/out/skyward)
   --skip-chroot-apt       Skip chroot apt-get step (offline build)
   -h, --help              Show this help message
 EOF
@@ -76,6 +84,7 @@ while [ $# -gt 0 ]; do
     esac
 done
 
+WORKDIR="$(abspath "$WORKDIR")"
 : "${SQUASHFS:=$WORKDIR/downloads/ubuntu-desktop.squashfs}"
 : "${MODS_SRC:=$WORKDIR/out/modules}"
 : "${BOOT_DIR:=$WORKDIR/out/boot}"
@@ -86,10 +95,25 @@ done
 : "${REF_REPO:=$WORKDIR/xiaomipad-8pro-mainline}"
 : "${AUDIOREACH_REPO:=$WORKDIR/audioreach-topology}"
 : "${BUILD_DIR:=$WORKDIR/rootfs-build}"
+: "${OUT_DIR:=$WORKDIR/out/skyward}"
+
+[ -n "$UBUNTU_ISO" ] && UBUNTU_ISO="$(abspath "$UBUNTU_ISO")"
+SQUASHFS="$(abspath "$SQUASHFS")"
+MODS_SRC="$(abspath "$MODS_SRC")"
+BOOT_DIR="$(abspath "$BOOT_DIR")"
+FIRMWARE_DIR="$(abspath "$FIRMWARE_DIR")"
+MESA_TARBALL="$(abspath "$MESA_TARBALL")"
+SENSORS_DEBS="$(abspath "$SENSORS_DEBS")"
+SENSORS_RT="$(abspath "$SENSORS_RT")"
+[ -n "$PREBUILT_USERSPACE_DIR" ] && PREBUILT_USERSPACE_DIR="$(abspath "$PREBUILT_USERSPACE_DIR")"
+REF_REPO="$(abspath "$REF_REPO")"
+AUDIOREACH_REPO="$(abspath "$AUDIOREACH_REPO")"
+BUILD_DIR="$(abspath "$BUILD_DIR")"
+OUT_DIR="$(abspath "$OUT_DIR")"
 ROOTFS="$BUILD_DIR/rootfs"
 ROOTFS_IMG="$BUILD_DIR/rootfs.img"
-: "${OUT_DIR:=$WORKDIR/out/skyward}"
 : "${ZIP_OUT:=$OUT_DIR/ubuntu-26.04-yupei-skyward.zip}"
+ZIP_OUT="$(abspath "$ZIP_OUT")"
 
 mkdir -p "$BUILD_DIR" "$OUT_DIR"
 
@@ -231,6 +255,7 @@ echo "=== [2/7] Installing Modular Kernel Modules ==="
 $SUDO rm -rf "$ROOTFS/usr/lib/modules/"*
 $SUDO cp -a "$MODS_SRC/lib/modules/." "$ROOTFS/usr/lib/modules/"
 $SUDO rm -f "$ROOTFS/usr/lib/modules/"*/build "$ROOTFS/usr/lib/modules/"*/source
+$SUDO chown -R 0:0 "$ROOTFS/usr/lib/modules"
 
 cat << 'EOF' | $SUDO tee "$ROOTFS/etc/modules-load.d/yupei.conf" >/dev/null
 # Xiaomi Pad 8 (yupei / SM8735P) persistent firmware-dependent modules
@@ -300,7 +325,7 @@ $SUDO cp -a "$TPLG_BIN" "$FW/qcom/sm8735/Xiaomi-Pad-8-tplg.bin"
 $SUDO chown -R root:root "$FW"
 
 echo "=== [4/7] Installing Mesa 26.2.6, Audio, Touch, Bluetooth, Sensors ==="
-$SUDO tar -xzf "$MESA_TARBALL" -C "$ROOTFS"
+$SUDO tar --no-same-owner -xzf "$MESA_TARBALL" -C "$ROOTFS"
 $SUDO rm -f "$ROOTFS/usr/share/vulkan/icd.d/freedreno_icd.aarch64.json"
 # Pin stock Ubuntu Mesa packages to prevent `apt upgrade` from overwriting LLVM-free Mesa 26.2.6
 $SUDO mkdir -p "$ROOTFS/etc/apt/preferences.d"
@@ -312,32 +337,23 @@ MESAPINEOF
 $SUDO chmod 0644 "$ROOTFS/etc/apt/preferences.d/99-yupei-hold-mesa"
 
 # Oryon LLVM generic shim
-$SUDO cp -a "$SHIM_OUT" "$ROOTFS/usr/local/libexec/piano/libyupei-llvm-generic.so"
-$SUDO chmod 0755 "$ROOTFS/usr/local/libexec/piano/libyupei-llvm-generic.so"
+$SUDO install -o 0 -g 0 -m 0755 "$SHIM_OUT" "$ROOTFS/usr/local/libexec/piano/libyupei-llvm-generic.so"
 printf 'LD_PRELOAD=/usr/local/libexec/piano/libyupei-llvm-generic.so\n' | $SUDO tee "$ROOTFS/etc/environment.d/50-yupei-llvmpipe.conf" >/dev/null
 printf '[Service]\nEnvironment=LD_PRELOAD=/usr/local/libexec/piano/libyupei-llvm-generic.so\n' | $SUDO tee "$ROOTFS/etc/systemd/system/gdm.service.d/50-yupei-llvmpipe.conf" >/dev/null
 printf '[Manager]\nDefaultEnvironment="LD_PRELOAD=/usr/local/libexec/piano/libyupei-llvm-generic.so"\n' | $SUDO tee "$ROOTFS/etc/systemd/user.conf.d/50-yupei-llvmpipe.conf" >/dev/null
 printf 'kernel.printk = 3 4 1 3\n' | $SUDO tee "$ROOTFS/etc/sysctl.d/99-yupei.conf" >/dev/null
 
 # Audio UCM2 + PipeWire 4ch upmix
-$SUDO cp -a "$REPO_ROOT/audio/ucm2/Qualcomm/sm8735/Xiaomi-Pad-8/Xiaomi-Pad-8.conf" "$ROOTFS/usr/share/alsa/ucm2/Qualcomm/sm8735/Xiaomi-Pad-8/"
-$SUDO cp -a "$REPO_ROOT/audio/ucm2/Qualcomm/sm8735/Xiaomi-Pad-8/HiFi.conf" "$ROOTFS/usr/share/alsa/ucm2/Qualcomm/sm8735/Xiaomi-Pad-8/"
+$SUDO install -o 0 -g 0 -m 0644 "$REPO_ROOT/audio/ucm2/Qualcomm/sm8735/Xiaomi-Pad-8/Xiaomi-Pad-8.conf" "$ROOTFS/usr/share/alsa/ucm2/Qualcomm/sm8735/Xiaomi-Pad-8/Xiaomi-Pad-8.conf"
+$SUDO install -o 0 -g 0 -m 0644 "$REPO_ROOT/audio/ucm2/Qualcomm/sm8735/Xiaomi-Pad-8/HiFi.conf" "$ROOTFS/usr/share/alsa/ucm2/Qualcomm/sm8735/Xiaomi-Pad-8/HiFi.conf"
 $SUDO ln -sf "../../Qualcomm/sm8735/Xiaomi-Pad-8/Xiaomi-Pad-8.conf" "$ROOTFS/usr/share/alsa/ucm2/conf.d/sm8735/Xiaomi-Pad-8.conf"
 for d in client.conf.d pipewire-pulse.conf.d pipewire.conf.d; do
-    cat << 'PWEOF' | $SUDO tee "$ROOTFS/etc/pipewire/$d/50-yupei-4ch-upmix.conf" >/dev/null
-stream.properties = {
-    channelmix.upmix = true
-    channelmix.upmix-method = simple
-    channelmix.lfe-cutoff = 0
-}
-PWEOF
+    $SUDO install -o 0 -g 0 -m 0644 "$REPO_ROOT/audio/pipewire-4ch-upmix.conf" "$ROOTFS/etc/pipewire/$d/50-yupei-4ch-upmix.conf"
 done
 
 # NT36532E THP Touch Service
-$SUDO cp -a "$THP_OUT" "$ROOTFS/usr/local/libexec/piano/yupei-thp-finger"
-$SUDO cp -a "$FIRMWARE_DIR/thp-cfg/yupei-csot-calibration.json" "$ROOTFS/usr/local/libexec/piano/yupei-csot-calibration.json"
-$SUDO chmod 0755 "$ROOTFS/usr/local/libexec/piano/yupei-thp-finger"
-$SUDO chmod 0600 "$ROOTFS/usr/local/libexec/piano/yupei-csot-calibration.json"
+$SUDO install -o 0 -g 0 -m 0755 "$THP_OUT" "$ROOTFS/usr/local/libexec/piano/yupei-thp-finger"
+$SUDO install -o 0 -g 0 -m 0600 "$FIRMWARE_DIR/thp-cfg/yupei-csot-calibration.json" "$ROOTFS/usr/local/libexec/piano/yupei-csot-calibration.json"
 
 cat << 'THPWRAPEOF' | $SUDO tee "$ROOTFS/usr/local/libexec/piano/yupei-thp-wrapper" >/dev/null
 #!/bin/sh
@@ -385,8 +401,7 @@ $SUDO ln -sf ../yupei-thp.service "$ROOTFS/etc/systemd/system/multi-user.target.
 # Bluetooth LAA address + MGMT helper + yupei-status
 printf '%s\n' "$BT_LAA_ADDRESS" | $SUDO tee "$ROOTFS/etc/yupei/bluetooth-address" >/dev/null
 $SUDO chmod 0644 "$ROOTFS/etc/yupei/bluetooth-address"
-$SUDO cp -a "$REPO_ROOT/userspace/scripts/yupei-bt-address" "$ROOTFS/usr/local/libexec/piano/yupei-bt-address"
-$SUDO chmod 0755 "$ROOTFS/usr/local/libexec/piano/yupei-bt-address"
+$SUDO install -o 0 -g 0 -m 0755 "$REPO_ROOT/userspace/scripts/yupei-bt-address" "$ROOTFS/usr/local/libexec/piano/yupei-bt-address"
 cat << 'BTEOF' | $SUDO tee "$ROOTFS/etc/systemd/system/bluetooth.service.d/50-yupei-address.conf" >/dev/null
 [Service]
 ExecStartPre=/usr/local/libexec/piano/yupei-bt-address --timeout 25
@@ -395,13 +410,12 @@ if [ -f "$ROOTFS/etc/bluetooth/main.conf" ]; then
     $SUDO sed -i 's/^#AutoEnable=true/AutoEnable=true/' "$ROOTFS/etc/bluetooth/main.conf"
 fi
 
-$SUDO cp -a "$REPO_ROOT/userspace/scripts/yupei-status" "$ROOTFS/usr/local/bin/yupei-status"
-$SUDO chmod 0755 "$ROOTFS/usr/local/bin/yupei-status"
+$SUDO install -o 0 -g 0 -m 0755 "$REPO_ROOT/userspace/scripts/yupei-status" "$ROOTFS/usr/local/bin/yupei-status"
 
 # ADSP SSC Sensors (.debs + optional open-source hexagonrpcd overlay + user-extracted configs)
 if [ -n "$PREBUILT_USERSPACE_DIR" ] && [ -d "$PREBUILT_USERSPACE_DIR/hexagonrpcd-oss" ]; then
     echo "  Installing open-source hexagonrpcd overlay..."
-    $SUDO cp -a "$PREBUILT_USERSPACE_DIR/hexagonrpcd-oss/." "$ROOTFS/"
+    $SUDO cp -r --no-preserve=ownership "$PREBUILT_USERSPACE_DIR/hexagonrpcd-oss/." "$ROOTFS/"
 fi
 shopt -s nullglob
 for deb in "$SENSORS_RT"/*.deb "$SENSORS_DEBS"/yupei-sensors_*.deb "$SENSORS_DEBS"/yupei-iio-sensor-proxy_*.deb; do
@@ -409,6 +423,13 @@ for deb in "$SENSORS_RT"/*.deb "$SENSORS_DEBS"/yupei-sensors_*.deb "$SENSORS_DEB
     $SUDO dpkg-deb -x "$deb" "$ROOTFS"
 done
 shopt -u nullglob
+# Pin stock Ubuntu iio-sensor-proxy so apt upgrade does not overwrite libssc-enabled yupei-iio-sensor-proxy
+cat << 'SENSPINEOF' | $SUDO tee "$ROOTFS/etc/apt/preferences.d/99-yupei-hold-sensors" >/dev/null
+Package: iio-sensor-proxy
+Pin: release *
+Pin-Priority: -1
+SENSPINEOF
+$SUDO chmod 0644 "$ROOTFS/etc/apt/preferences.d/99-yupei-hold-sensors"
 if [ -d "$FIRMWARE_DIR/sensors/odm_etc_sensors" ]; then
     $SUDO mkdir -p "$ROOTFS/usr/share/yupei/sensors/odm"
     $SUDO cp -a "$FIRMWARE_DIR/sensors/odm_etc_sensors/." "$ROOTFS/usr/share/yupei/sensors/odm/"
@@ -416,6 +437,9 @@ fi
 if [ -d "$FIRMWARE_DIR/sensors/vendor_etc_sensors" ]; then
     $SUDO mkdir -p "$ROOTFS/usr/share/yupei/sensors/vendor"
     $SUDO cp -a "$FIRMWARE_DIR/sensors/vendor_etc_sensors/." "$ROOTFS/usr/share/yupei/sensors/vendor/"
+fi
+if [ -d "$ROOTFS/usr/share/yupei" ]; then
+    $SUDO chown -R 0:0 "$ROOTFS/usr/share/yupei"
 fi
 if [ -f "$ROOTFS/usr/lib/systemd/system/yupei-hexagonrpcd-sns.service" ]; then
     $SUDO ln -sf /usr/lib/systemd/system/yupei-hexagonrpcd-sns.service \
@@ -488,8 +512,7 @@ RSZSVCEOF
 $SUDO ln -sf ../yupei-resize-root.service "$ROOTFS/etc/systemd/system/multi-user.target.wants/yupei-resize-root.service"
 
 # Fail-Closed Cross-OS Switcher
-$SUDO cp -a "$REPO_ROOT/userspace/scripts/yupei-switch-os" "$ROOTFS/usr/local/bin/yupei-switch-os"
-$SUDO chmod 0755 "$ROOTFS/usr/local/bin/yupei-switch-os"
+$SUDO install -o 0 -g 0 -m 0755 "$REPO_ROOT/userspace/scripts/yupei-switch-os" "$ROOTFS/usr/local/bin/yupei-switch-os"
 
 cat << 'SAEOF' | $SUDO tee "$ROOTFS/usr/local/bin/yupei-switch-android" >/dev/null
 #!/bin/sh
@@ -596,8 +619,10 @@ cat << 'GSHEOF' | $SUDO tee "$ROOTFS/usr/share/glib-2.0/schemas/99-yupei.gschema
 ambient-enabled=false
 power-button-action='suspend'
 GSHEOF
+SCHEMAS_COMPILED=0
 if command -v glib-compile-schemas >/dev/null 2>&1; then
     $SUDO glib-compile-schemas "$ROOTFS/usr/share/glib-2.0/schemas"
+    SCHEMAS_COMPILED=1
 fi
 
 # Persistent locally-administered Wi-Fi MAC generator (runs once on first boot)
@@ -651,14 +676,18 @@ PINEOF
 
 if [ "$SKIP_CHROOT_APT" -eq 0 ]; then
     echo "Installing camera userspace packages & purging flash-kernel in chroot..."
-    $SUDO mount --bind /dev "$ROOTFS/dev"
-    $SUDO mount --bind /dev/pts "$ROOTFS/dev/pts"
-    $SUDO mount -t proc proc "$ROOTFS/proc"
-    $SUDO mount -t sysfs sysfs "$ROOTFS/sys"
     cleanup_chroot() {
-        $SUDO umount -lf "$ROOTFS/dev/pts" "$ROOTFS/dev" "$ROOTFS/proc" "$ROOTFS/sys" 2>/dev/null || true
+        $SUDO umount -lf "$ROOTFS/dev/pts" 2>/dev/null || true
+        $SUDO umount -lf "$ROOTFS/dev" 2>/dev/null || true
+        $SUDO umount -lf "$ROOTFS/proc" 2>/dev/null || true
+        $SUDO umount -lf "$ROOTFS/sys" 2>/dev/null || true
     }
     trap cleanup_chroot EXIT
+    $SUDO mount --bind /dev "$ROOTFS/dev"
+    $SUDO mount --make-rprivate "$ROOTFS/dev"
+    $SUDO mount -t devpts -o gid=5,mode=0620 devpts "$ROOTFS/dev/pts"
+    $SUDO mount -t proc proc "$ROOTFS/proc"
+    $SUDO mount -t sysfs sysfs "$ROOTFS/sys"
     RESOLV_BACKUP=""
     if [ -L "$ROOTFS/etc/resolv.conf" ] || [ -f "$ROOTFS/etc/resolv.conf" ]; then
         RESOLV_BACKUP=$(readlink "$ROOTFS/etc/resolv.conf" 2>/dev/null || true)
@@ -674,9 +703,13 @@ if [ "$SKIP_CHROOT_APT" -eq 0 ]; then
             libcamera-tools libspa-0.2-libcamera v4l-utils i2c-tools \
             libqmi-glib5 libqrtr-glib0 libprotobuf-c1 libmbim-glib4 libgudev-1.0-0 \
             gnome-terminal
+        if command -v glib-compile-schemas >/dev/null 2>&1; then
+            glib-compile-schemas /usr/share/glib-2.0/schemas
+        fi
         apt-get clean
         rm -rf /var/lib/apt/lists/*
     '
+    SCHEMAS_COMPILED=1
     $SUDO rm -f "$ROOTFS/etc/resolv.conf"
     if [ -n "$RESOLV_BACKUP" ]; then
         $SUDO ln -sf "$RESOLV_BACKUP" "$ROOTFS/etc/resolv.conf"
@@ -684,6 +717,19 @@ if [ "$SKIP_CHROOT_APT" -eq 0 ]; then
     cleanup_chroot
     trap - EXIT
 fi
+
+if [ "$SCHEMAS_COMPILED" -eq 0 ]; then
+    echo "WARNING: glib-compile-schemas did not run (install libglib2.0-bin on host or omit --skip-chroot-apt); 99-yupei.gschema.override will not take effect until compiled." >&2
+fi
+
+# Ensure all injected root-owned paths cannot inherit host UID 1000
+$SUDO chown -R 0:0 \
+    "$ROOTFS/usr/local/bin" \
+    "$ROOTFS/usr/local/sbin" \
+    "$ROOTFS/usr/local/libexec/piano" \
+    "$ROOTFS/etc/yupei" \
+    "$ROOTFS/etc/apt/preferences.d" \
+    "$ROOTFS/etc/sudoers.d"
 
 echo "=== [6/7] Building compact ext4 rootfs.img (online resize up to 256 GiB) ==="
 USED_BYTES=$($SUDO du -sb "$ROOTFS" | awk '{print $1}')
@@ -708,8 +754,8 @@ name = "Ubuntu 26.04"
 version = "${SYSTEM_VERSION}"
 filesystem = "ext4"
 init = "/sbin/init"
-# 100 GiB minimum (107,374,182,400 bytes -> Skyward UI offers ~108 GB as default)
-minimum = 107374182400
+# 32 GiB minimum (34,359,738,368 bytes); 64-100 GiB recommended in Skyward UI
+minimum = 34359738368
 TOMLEOF
 
 python3 - "$BUILD_DIR/system.toml" "$BOOT_DIR/boot.img" "$BOOT_DIR/init_boot.img" "$BOOT_DIR/vendor_boot.img" "$ROOTFS_IMG" "$ZIP_OUT" <<'PYEOF'

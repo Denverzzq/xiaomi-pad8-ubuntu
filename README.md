@@ -81,7 +81,8 @@ sudo apt-get update
 sudo apt-get install -y \
   git bc bison flex libssl-dev libelf-dev dwarves cpio lz4 zstd \
   gcc-aarch64-linux-gnu g++-aarch64-linux-gnu binutils-aarch64-linux-gnu \
-  device-tree-compiler python3 python3-libfdt python3-pip \
+  device-tree-compiler python3 python3-libfdt python3-pip python3-mako python3-yaml \
+  ninja-build pkg-config libwayland-bin patchelf libglib2.0-bin p7zip-full \
   squashfs-tools e2fsprogs alsa-utils m4 nlohmann-json3-dev \
   qemu-user-static adb fastboot openssl curl wget unzip
 ```
@@ -140,7 +141,7 @@ python3 userspace/sensors/build-sensors-debs-yupei.py --workdir ./work
 1. 从 [Denverzzq/skyward-pad8-main](https://github.com/Denverzzq/skyward-pad8-main) 构建 `yupei` 专用 Skyward Recovery 镜像（已包含 `devices/yupei.toml` 与 `init_boot` AVB Footer 保留补丁）。
 2. 完整备份本机分区（尤其是 `boot_a`/`init_boot_a`/`vendor_boot_a`/`recovery_a`），通过 `fastboot flash recovery_a skyward-yupei-recovery.img` 刷入 Recovery。
 3. 进入 Skyward Recovery，输入锁屏密码解密 `userdata`，将 `ubuntu-26.04-yupei-skyward.zip` 推送至 `/sdcard/Download/`，在 Skyward 界面中执行安装（分配根分区容量如 `100 GiB`）并选择 **Ubuntu 26.04** 启动。
-4. 进入 Ubuntu 桌面后，可通过桌面图标 **Switch to HyperOS**（或终端 `sudo yupei-switch-os` / `sudo yupei-reboot-skyward`）随时一键切回原生 HyperOS。
+4. 进入 Ubuntu 桌面后，可通过桌面图标 **Switch to HyperOS**（或终端 `sudo yupei-switch-os android` / `sudo yupei-switch-android` / `sudo yupei-reboot-skyward`）随时一键切回原生 HyperOS。
 
 ---
 

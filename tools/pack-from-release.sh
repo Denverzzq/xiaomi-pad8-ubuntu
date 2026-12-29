@@ -11,16 +11,24 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
 
 WORKDIR="${WORKDIR:-$REPO_ROOT/work}"
-RELEASE_DIR="${RELEASE_DIR:-$WORKDIR/release}"
-FIRMWARE_DIR="${FIRMWARE_DIR:-$WORKDIR/firmware}"
+RELEASE_DIR="${RELEASE_DIR:-}"
+FIRMWARE_DIR="${FIRMWARE_DIR:-}"
 UBUNTU_ISO="${UBUNTU_ISO:-}"
 SQUASHFS="${SQUASHFS:-}"
-OUT_DIR="${OUT_DIR:-$WORKDIR/out/skyward}"
+OUT_DIR="${OUT_DIR:-}"
 SKIP_CHROOT_APT=0
 MKBOOTIMG="${MKBOOTIMG:-}"
 AVBTOOL="${AVBTOOL:-}"
 UFDT_APPLY="${UFDT_APPLY:-}"
 BUSYBOX_ARM64="${BUSYBOX_ARM64:-}"
+
+abspath() {
+    if command -v realpath >/dev/null 2>&1; then
+        realpath -m "$1"
+    else
+        python3 -c 'import os, sys; print(os.path.abspath(sys.argv[1]))' "$1"
+    fi
+}
 
 usage() {
     cat <<EOF
@@ -35,7 +43,7 @@ Options:
   --ubuntu-iso <path>    Official ubuntu-26.04-desktop-arm64.iso (recommended)
   --squashfs <path>      Pre-merged Ubuntu 26.04 ARM64 desktop squashfs (alternative)
   --workdir <dir>        Working directory (default: $WORKDIR)
-  --out <dir>            Output directory (default: $OUT_DIR)
+  --out <dir>            Output directory (default: \$WORKDIR/out/skyward)
   --mkbootimg <path>     Override mkbootimg.py (bundled in Release userspace-tools)
   --avbtool <path>       Override avbtool.py (bundled in Release userspace-tools)
   --ufdt <path>          Override ufdt_apply_overlay (bundled in Release userspace-tools)
@@ -63,6 +71,21 @@ while [ $# -gt 0 ]; do
     esac
 done
 
+WORKDIR="$(abspath "$WORKDIR")"
+: "${RELEASE_DIR:=$WORKDIR/release}"
+: "${FIRMWARE_DIR:=$WORKDIR/firmware}"
+: "${OUT_DIR:=$WORKDIR/out/skyward}"
+
+RELEASE_DIR="$(abspath "$RELEASE_DIR")"
+FIRMWARE_DIR="$(abspath "$FIRMWARE_DIR")"
+OUT_DIR="$(abspath "$OUT_DIR")"
+[ -n "$UBUNTU_ISO" ] && UBUNTU_ISO="$(abspath "$UBUNTU_ISO")"
+[ -n "$SQUASHFS" ] && SQUASHFS="$(abspath "$SQUASHFS")"
+[ -n "$MKBOOTIMG" ] && MKBOOTIMG="$(abspath "$MKBOOTIMG")"
+[ -n "$AVBTOOL" ] && AVBTOOL="$(abspath "$AVBTOOL")"
+[ -n "$UFDT_APPLY" ] && UFDT_APPLY="$(abspath "$UFDT_APPLY")"
+[ -n "$BUSYBOX_ARM64" ] && BUSYBOX_ARM64="$(abspath "$BUSYBOX_ARM64")"
+
 [ -d "$RELEASE_DIR" ] || { echo "ERROR: Release directory not found: $RELEASE_DIR" >&2; exit 1; }
 if [ -z "$UBUNTU_ISO" ] && [ -z "$SQUASHFS" ]; then
     echo "ERROR: Please specify --ubuntu-iso /path/to/ubuntu-26.04-desktop-arm64.iso (or --squashfs)." >&2
@@ -74,23 +97,39 @@ if [ -f "$RELEASE_DIR/SHA256SUMS.assets" ]; then
     (cd "$RELEASE_DIR" && sha256sum -c SHA256SUMS.assets)
 fi
 
+pick_latest_archive() {
+    local label="$1"
+    shift
+    local matches=("$@")
+    if [ "${#matches[@]}" -eq 0 ]; then
+        echo "ERROR: Missing $label in $RELEASE_DIR" >&2
+        exit 1
+    fi
+    local chosen
+    chosen="$(printf '%s\n' "${matches[@]}" | sort -V | tail -n 1)"
+    if [ "${#matches[@]}" -gt 1 ]; then
+        echo "Note: multiple $label archives found in $RELEASE_DIR; selecting newest: $(basename "$chosen")" >&2
+    fi
+    printf '%s\n' "$chosen"
+}
+
 shopt -s nullglob
-KERNEL_TGZ=("$RELEASE_DIR"/yupei-ubuntu-*-kernel-modules.tar.gz)
-MESA_TGZ=("$RELEASE_DIR"/yupei-ubuntu-*-mesa-*-arm64.tar.gz)
-USERSPACE_TGZ=("$RELEASE_DIR"/yupei-ubuntu-*-userspace-tools.tar.gz)
+KERNEL_TGZ_LIST=("$RELEASE_DIR"/yupei-ubuntu-*-kernel-modules.tar.gz)
+MESA_TGZ_LIST=("$RELEASE_DIR"/yupei-ubuntu-*-mesa-*-arm64.tar.gz)
+USERSPACE_TGZ_LIST=("$RELEASE_DIR"/yupei-ubuntu-*-userspace-tools.tar.gz)
 shopt -u nullglob
 
-[ "${#KERNEL_TGZ[@]}" -ge 1 ] || { echo "ERROR: Missing yupei-ubuntu-*-kernel-modules.tar.gz in $RELEASE_DIR" >&2; exit 1; }
-[ "${#MESA_TGZ[@]}" -ge 1 ] || { echo "ERROR: Missing yupei-ubuntu-*-mesa-*-arm64.tar.gz in $RELEASE_DIR" >&2; exit 1; }
-[ "${#USERSPACE_TGZ[@]}" -ge 1 ] || { echo "ERROR: Missing yupei-ubuntu-*-userspace-tools.tar.gz in $RELEASE_DIR" >&2; exit 1; }
+KERNEL_TGZ="$(pick_latest_archive "yupei-ubuntu-*-kernel-modules.tar.gz" "${KERNEL_TGZ_LIST[@]}")"
+MESA_TGZ="$(pick_latest_archive "yupei-ubuntu-*-mesa-*-arm64.tar.gz" "${MESA_TGZ_LIST[@]}")"
+USERSPACE_TGZ="$(pick_latest_archive "yupei-ubuntu-*-userspace-tools.tar.gz" "${USERSPACE_TGZ_LIST[@]}")"
 
 STAGE_DIR="$WORKDIR/release-unpacked"
 rm -rf "$STAGE_DIR"
 mkdir -p "$STAGE_DIR/kernel" "$STAGE_DIR/userspace"
 
 echo "=== [2/4] Unpacking open-source Release archives ==="
-tar -xzf "${KERNEL_TGZ[0]}" -C "$STAGE_DIR/kernel"
-tar -xzf "${USERSPACE_TGZ[0]}" -C "$STAGE_DIR/userspace"
+tar -xzf "$KERNEL_TGZ" -C "$STAGE_DIR/kernel"
+tar -xzf "$USERSPACE_TGZ" -C "$STAGE_DIR/userspace"
 
 HOST_TOOLS="$STAGE_DIR/userspace/host-tools"
 [ -z "$MKBOOTIMG" ] && [ -f "$HOST_TOOLS/mkbootimg.py" ] && MKBOOTIMG="$HOST_TOOLS/mkbootimg.py"
@@ -126,7 +165,7 @@ UBUNTU_ARGS=(
     --firmware-dir "$FIRMWARE_DIR"
     --boot-dir "$WORKDIR/out/boot"
     --mods-dir "$WORKDIR/out/modules"
-    --mesa-tarball "${MESA_TGZ[0]}"
+    --mesa-tarball "$MESA_TGZ"
     --prebuilt-userspace-dir "$STAGE_DIR/userspace"
     --out "$OUT_DIR"
 )

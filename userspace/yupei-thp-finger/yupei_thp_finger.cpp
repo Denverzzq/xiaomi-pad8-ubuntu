@@ -9,6 +9,8 @@
 #include <array>
 #include <cerrno>
 #include <csignal>
+#include <cstdlib>
+#include <cstring>
 #include <fcntl.h>
 #include <iostream>
 #include <poll.h>
@@ -34,9 +36,11 @@ int main(int argc, char **argv) {
         std::cerr << "Usage: yupei-thp-finger CALIBRATION.json /dev/nvt-thp-SPI_DEVICE [seconds]\n";
         return 2;
     }
-    int max_seconds = (argc >= 4) ? std::stoi(argv[3]) : 0;
     int fd = -1;
     try {
+        int max_seconds = (argc >= 4) ? std::stoi(argv[3]) : 0;
+        const bool debug_log = (std::getenv("YUPEI_THP_DEBUG") != nullptr &&
+                                std::strcmp(std::getenv("YUPEI_THP_DEBUG"), "0") != 0);
         const auto file = nvt::readCalibrationFile(argv[1]);
         const auto &calibration = file.calibration;
         const auto panel_identity = nvt::readPanelVendor(argv[2]);
@@ -48,14 +52,16 @@ int main(int argc, char **argv) {
         nvt::UInputTouch touch(panel.width, panel.height);
         std::vector<nvt::Slot> panel_slots;
         uint64_t contact_events = 0;
+        bool contacts_active = false;
         nvt::LivePipeline pipeline(calibration, [&](auto slots) {
             nvt::panelSlots(slots, calibration, vendor, panel_slots, file.invert_y);
             touch.report(panel_slots);
-            if (!panel_slots.empty()) {
+            contacts_active = !panel_slots.empty();
+            if (contacts_active) {
                 ++contact_events;
-                if (contact_events <= 15 || (contact_events % 30) == 0) {
+                if (debug_log && (contact_events <= 15 || (contact_events % 30) == 0)) {
                     std::cout << "TOUCH count=" << panel_slots.size()
-                              << " x=" << panel_slots[0].contact.x << " y=" << panel_slots[0].contact.y << std::endl;
+                              << " x=" << panel_slots[0].contact.x << " y=" << panel_slots[0].contact.y << '\n';
                 }
             }
         });
@@ -69,27 +75,36 @@ int main(int argc, char **argv) {
                   << " width=" << panel.width << " height=" << panel.height << std::endl;
         std::array<uint8_t, 16384> bytes{};
         const uint64_t start_ns = bootTimeNs();
+        uint64_t last_rx_ns = 0;
         while (running) {
-            if (max_seconds > 0 && (bootTimeNs() - start_ns) >= static_cast<uint64_t>(max_seconds) * 1000000000ULL)
+            const uint64_t now_ns = bootTimeNs();
+            if (max_seconds > 0 && (now_ns - start_ns) >= static_cast<uint64_t>(max_seconds) * 1000000000ULL)
                 break;
+            int timeout_ms = -1;
+            if (max_seconds > 0 || contacts_active ||
+                (last_rx_ns != 0 && (now_ns - last_rx_ns) < 250000000ULL)) {
+                timeout_ms = 20;
+            }
             pollfd pfd{fd, POLLIN, 0};
-            const int r = poll(&pfd, 1, 20);
+            const int r = poll(&pfd, 1, timeout_ms);
             if (r < 0) {
                 if (errno == EINTR) continue;
                 throw std::system_error(errno, std::generic_category(), "poll THP stream");
             }
             if (pfd.revents & (POLLERR | POLLHUP | POLLNVAL))
                 throw std::runtime_error("THP stream failed or removed");
+            const uint64_t rx_ns = bootTimeNs();
             if (pfd.revents & POLLIN) {
                 const ssize_t n = read(fd, bytes.data(), bytes.size());
                 if (n < 0 && (errno == EAGAIN || errno == EINTR)) continue;
                 if (n < 0) throw std::system_error(errno, std::generic_category(), "read THP stream");
                 if (n == 0) break;
+                last_rx_ns = rx_ns;
                 reader.feed(std::span(bytes.data(), n), [&](const auto &record) {
-                    pipeline.feed(record, bootTimeNs());
+                    pipeline.feed(record, rx_ns);
                 });
             }
-            pipeline.expire(bootTimeNs());
+            pipeline.expire(rx_ns);
         }
         pipeline.reset();
         const auto &s = pipeline.stats;

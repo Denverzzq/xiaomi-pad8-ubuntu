@@ -9,13 +9,21 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
 
 WORKDIR="${WORKDIR:-$REPO_ROOT/work}"
-MESA_WORK="${MESA_WORK:-$WORKDIR/mesa}"
-REF_REPO="${REF_REPO:-$WORKDIR/xiaomipad-8pro-mainline}"
-OUT_DIR="${OUT_DIR:-$WORKDIR/out/mesa}"
+MESA_WORK="${MESA_WORK:-}"
+REF_REPO="${REF_REPO:-}"
+OUT_DIR="${OUT_DIR:-}"
 MESA_VERSION="${MESA_VERSION:-26.2.6}"
 MESA_URL="${MESA_URL:-https://archive.mesa3d.org/mesa-${MESA_VERSION}.tar.xz}"
 REF_REPO_URL="${REF_REPO_URL:-https://github.com/yzddmr6/xiaomipad-8pro-mainline.git}"
 JOBS="${JOBS:-$(nproc)}"
+
+abspath() {
+    if command -v realpath >/dev/null 2>&1; then
+        realpath -m "$1"
+    else
+        python3 -c 'import os, sys; print(os.path.abspath(sys.argv[1]))' "$1"
+    fi
+}
 
 usage() {
     cat <<EOF
@@ -23,8 +31,8 @@ Usage: $(basename "$0") [options]
 
 Options:
   --workdir <dir>    Working directory (default: $WORKDIR)
-  --ref-repo <dir>   Path to xiaomipad-8pro-mainline checkout (default: $REF_REPO)
-  --out <dir>        Output directory for tarball (default: $OUT_DIR)
+  --ref-repo <dir>   Path to xiaomipad-8pro-mainline checkout (default: \$WORKDIR/xiaomipad-8pro-mainline)
+  --out <dir>        Output directory for tarball (default: \$WORKDIR/out/mesa)
   -j, --jobs <N>     Parallel build jobs (default: $JOBS)
   -h, --help         Show this help message
 EOF
@@ -32,7 +40,7 @@ EOF
 
 while [ $# -gt 0 ]; do
     case "$1" in
-        --workdir)  WORKDIR="$2"; MESA_WORK="$WORKDIR/mesa"; OUT_DIR="$WORKDIR/out/mesa"; shift 2 ;;
+        --workdir)  WORKDIR="$2"; shift 2 ;;
         --ref-repo) REF_REPO="$2"; shift 2 ;;
         --out)      OUT_DIR="$2"; shift 2 ;;
         -j|--jobs)  JOBS="$2"; shift 2 ;;
@@ -40,6 +48,14 @@ while [ $# -gt 0 ]; do
         *)          echo "Unknown option: $1" >&2; usage >&2; exit 2 ;;
     esac
 done
+
+WORKDIR="$(abspath "$WORKDIR")"
+: "${MESA_WORK:=$WORKDIR/mesa}"
+: "${REF_REPO:=$WORKDIR/xiaomipad-8pro-mainline}"
+: "${OUT_DIR:=$WORKDIR/out/mesa}"
+MESA_WORK="$(abspath "$MESA_WORK")"
+REF_REPO="$(abspath "$REF_REPO")"
+OUT_DIR="$(abspath "$OUT_DIR")"
 
 SYSROOT="$MESA_WORK/sysroot"
 MESON="$MESA_WORK/bin/meson"
@@ -63,7 +79,8 @@ fi
 
 if [ ! -f "$TARBALL_IN" ]; then
     echo "Downloading $MESA_URL..."
-    curl -fsSL -o "$TARBALL_IN" "$MESA_URL"
+    curl -fsSL -o "${TARBALL_IN}.part" "$MESA_URL"
+    mv -f "${TARBALL_IN}.part" "$TARBALL_IN"
 fi
 
 echo "=== [2/6] Preparing fresh patched Mesa ${MESA_VERSION} tree for Adreno 825 ==="
@@ -165,6 +182,6 @@ echo "=== [5/6] Staging & verifying Adreno 825 device entry ==="
 grep -n -C 2 "Adreno (TM) 825" "$BUILD/src/freedreno/common/freedreno_devices.h"
 
 echo "=== [6/6] Packaging $TARBALL_OUT ==="
-tar -czf "$TARBALL_OUT" -C "$STAGE" .
+tar --owner=0 --group=0 -czf "$TARBALL_OUT" -C "$STAGE" .
 ls -lh "$TARBALL_OUT"
 echo "YUPEI_MESA_BUILD_COMPLETE"
