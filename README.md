@@ -82,7 +82,8 @@ sudo apt-get install -y \
   git bc bison flex libssl-dev libelf-dev dwarves cpio lz4 zstd \
   gcc-aarch64-linux-gnu g++-aarch64-linux-gnu binutils-aarch64-linux-gnu \
   device-tree-compiler python3 python3-libfdt python3-pip python3-mako python3-yaml \
-  ninja-build pkg-config libwayland-bin patchelf libglib2.0-bin p7zip-full \
+  ninja-build pkg-config libwayland-bin patchelf libglib2.0-bin libglib2.0-dev-bin \
+  protobuf-c-compiler p7zip-full \
   squashfs-tools e2fsprogs alsa-utils m4 nlohmann-json3-dev \
   qemu-user-static adb fastboot openssl curl wget unzip
 ```

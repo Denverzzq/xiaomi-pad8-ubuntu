@@ -56,6 +56,24 @@ PKGS_WANTED = [
     "libxdamage-dev", "libxdamage1",
     "libpciaccess-dev", "libpciaccess0",
     "libdisplay-info-dev",
+    # ADSP SSC Sensors (hexagonrpc / libssc / iio-sensor-proxy)
+    "libatomic1",
+    "libcap2",
+    "libdbus-1-dev", "libdbus-1-3",
+    "libglib2.0-dev", "libgio-2.0-dev", "libglib2.0-0t64",
+    "libgirepository-2.0-dev", "libgirepository-2.0-0",
+    "libgudev-1.0-dev", "libgudev-1.0-0",
+    "libqmi-glib-dev", "libqmi-glib5",
+    "libqrtr-glib-dev", "libqrtr-glib0",
+    "libmbim-glib-dev", "libmbim-glib4",
+    "libprotobuf-c-dev", "libprotobuf-c1",
+    "libpolkit-gobject-1-dev", "libpolkit-gobject-1-0",
+    "libmount-dev", "libmount1",
+    "libblkid-dev", "libblkid1",
+    "libpcre2-dev", "libpcre2-8-0", "libpcre2-16-0", "libpcre2-32-0", "libpcre2-posix3",
+    "libselinux-dev", "libselinux1",
+    "libsepol-dev", "libsepol2",
+    "libsysprof-capture-4-dev",
 ]
 
 
@@ -190,7 +208,9 @@ def main():
     def dl_one(item):
         name, url, dst = item
         if not dst.exists():
-            dst.write_bytes(fetch_bytes(url))
+            part = dst.with_suffix(dst.suffix + ".part")
+            part.write_bytes(fetch_bytes(url))
+            part.replace(dst)
         return name, dst
 
     print(f"Downloading {len(to_download)} Ubuntu 26.04 arm64 debs...", flush=True)

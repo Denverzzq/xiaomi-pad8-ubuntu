@@ -15,10 +15,20 @@ import os
 from pathlib import Path
 import shutil
 import subprocess
+import sys
 import tarfile
 
 LIBDIR = "usr/lib/aarch64-linux-gnu/yupei-sensors"
 PROXY_LIBDIR = "usr/lib/aarch64-linux-gnu/yupei-iio-sensor-proxy"
+REF_REPO_URL = "https://github.com/yzddmr6/xiaomipad-8pro-mainline.git"
+REQUIRED_SYSROOT_HEADERS = (
+    "usr/include/glib-2.0/glib.h",
+    "usr/include/gudev-1.0/gudev/gudev.h",
+    "usr/include/libqmi-glib/libqmi-glib.h",
+    "usr/include/libqrtr-glib/libqrtr-glib.h",
+    "usr/include/protobuf-c/protobuf-c.h",
+    "usr/include/polkit-1/polkit/polkit.h",
+)
 
 
 def sha256(path: Path) -> str:
@@ -35,8 +45,37 @@ def copy_file(src: Path, dst: Path, mode: int = 0o644):
     dst.chmod(mode)
 
 
-def unpack_and_patch(repo_git: Path, lockfile: Path, dest: Path):
+def ensure_bare_repo(repo_git: Path, lockfile: Path):
     lock = json.loads(lockfile.read_text())
+    url = lock.get("url")
+    commit = lock["commit"]
+    if not repo_git.exists():
+        if not url:
+            raise FileNotFoundError(f"Missing git cache {repo_git} and no 'url' in {lockfile}")
+        repo_git.parent.mkdir(parents=True, exist_ok=True)
+        tmp_git = repo_git.with_suffix(".git.part")
+        if tmp_git.exists():
+            shutil.rmtree(tmp_git)
+        print(f"Cloning {url} -> {repo_git} ...", flush=True)
+        run("git", "clone", "--bare", url, tmp_git)
+        tmp_git.replace(repo_git)
+    has_commit = subprocess.run(
+        ["git", "-C", str(repo_git), "cat-file", "-e", f"{commit}^{{commit}}"],
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+    ).returncode == 0
+    if not has_commit:
+        if not url:
+            raise RuntimeError(f"Commit {commit} not present in {repo_git} and no 'url' in {lockfile}")
+        print(f"Fetching commit {commit} into {repo_git} ...", flush=True)
+        res = subprocess.run(["git", "-C", str(repo_git), "fetch", "--no-tags", url, commit])
+        if res.returncode != 0:
+            run("git", "-C", str(repo_git), "fetch", "--no-tags", url, "+refs/heads/*:refs/heads/*")
+    return lock
+
+
+def unpack_and_patch(repo_git: Path, lockfile: Path, dest: Path):
+    lock = ensure_bare_repo(repo_git, lockfile)
     dest.mkdir(parents=True, exist_ok=True)
     data = subprocess.check_output(["git", "-C", str(repo_git), "archive", lock["commit"]])
     with tarfile.open(fileobj=io.BytesIO(data)) as archive:
@@ -49,6 +88,32 @@ def unpack_and_patch(repo_git: Path, lockfile: Path, dest: Path):
         run("git", "-C", dest, "apply", "--check", "--whitespace=error-all", p)
         run("git", "-C", dest, "apply", p)
     return lock
+
+
+def build_cross_ini(sysroot: Path, protoc_c: str, gdbus_codegen: str) -> str:
+    return (
+        "[binaries]\n"
+        "c = 'aarch64-linux-gnu-gcc'\n"
+        "cpp = 'aarch64-linux-gnu-g++'\n"
+        "ar = 'aarch64-linux-gnu-ar'\n"
+        "strip = 'aarch64-linux-gnu-strip'\n"
+        "pkg-config = 'pkg-config'\n"
+        f"protoc-c = '{protoc_c}'\n"
+        f"gdbus-codegen = '{gdbus_codegen}'\n\n"
+        "[built-in options]\n"
+        f"c_args = ['-isystem', '{sysroot}/usr/include', '-isystem', '{sysroot}/usr/include/aarch64-linux-gnu']\n"
+        f"cpp_args = ['-isystem', '{sysroot}/usr/include', '-isystem', '{sysroot}/usr/include/aarch64-linux-gnu']\n"
+        f"c_link_args = ['-L{sysroot}/usr/lib/aarch64-linux-gnu', '-Wl,-rpath-link,{sysroot}/usr/lib/aarch64-linux-gnu']\n"
+        f"cpp_link_args = ['-L{sysroot}/usr/lib/aarch64-linux-gnu', '-Wl,-rpath-link,{sysroot}/usr/lib/aarch64-linux-gnu']\n\n"
+        "[host_machine]\n"
+        "system = 'linux'\n"
+        "cpu_family = 'aarch64'\n"
+        "cpu = 'aarch64'\n"
+        "endian = 'little'\n\n"
+        "[properties]\n"
+        f"sys_root = '{sysroot}'\n"
+        f"pkg_config_libdir = '{sysroot}/usr/lib/aarch64-linux-gnu/pkgconfig:{sysroot}/usr/share/pkgconfig'\n"
+    )
 
 
 def write_maintscripts(root: Path, unit: str):
@@ -189,14 +254,65 @@ def main():
     a.ref_repo = (a.ref_repo or (work / "xiaomipad-8pro-mainline")).resolve()
     a.src_cache = (a.src_cache or (work / "sensors/src-cache")).resolve()
     a.yupei_sensors_fw = (a.yupei_sensors_fw or (work / "firmware/sensors")).resolve()
-    a.cross_file = (a.cross_file or (work / "mesa/arm64-resolute-cross.ini")).resolve()
+    a.cross_file = a.cross_file.resolve() if a.cross_file is not None else None
     a.sysroot = (a.sysroot or (work / "mesa/sysroot")).resolve()
     a.output = (a.output or (work / "out/sensors")).resolve()
+
+    # Verify extracted yupei sensor firmware configs exist upfront (fail fast before downloads/builds)
+    for sub in ("odm_etc_sensors", "vendor_etc_sensors"):
+        d = a.yupei_sensors_fw / sub
+        if not d.is_dir() or not any(p.is_file() and not p.is_symlink() for p in d.rglob("*")):
+            raise FileNotFoundError(
+                f"Required sensor config directory missing or empty: {d} "
+                f"(run tools/extract-firmware.sh first or pass --yupei-sensors-fw)"
+            )
+
+    # Check required host build tools upfront
+    required_tools = {
+        "git": "git",
+        "aarch64-linux-gnu-gcc": "gcc-aarch64-linux-gnu",
+        "aarch64-linux-gnu-strip": "binutils-aarch64-linux-gnu",
+        "protoc-c": "protobuf-c-compiler",
+        "gdbus-codegen": "libglib2.0-dev-bin",
+        "glib-compile-resources": "libglib2.0-dev-bin",
+        "patchelf": "patchelf",
+        "dpkg-deb": "dpkg",
+        "pkg-config": "pkg-config",
+    }
+    missing_tools = [f"{cmd} ({pkg})" for cmd, pkg in required_tools.items() if shutil.which(cmd) is None]
+    if missing_tools:
+        raise RuntimeError(
+            "Missing required host tool(s): " + ", ".join(missing_tools)
+            + ". Install them with apt-get before building sensors packages."
+        )
+    protoc_c = shutil.which("protoc-c")
+    gdbus_codegen = shutil.which("gdbus-codegen")
+
+    # Auto-clone reference repo (for pinned upstream lockfiles & patches) if absent
+    if not (a.ref_repo / "device/sensors").is_dir():
+        a.ref_repo.parent.mkdir(parents=True, exist_ok=True)
+        print(f"Cloning {REF_REPO_URL} -> {a.ref_repo} ...", flush=True)
+        run("git", "clone", "--depth=1", REF_REPO_URL, a.ref_repo)
+
+    # Auto-populate/refresh Ubuntu 26.04 ARM64 sysroot & Meson if sensor headers or meson are missing
+    missing_hdrs = [h for h in REQUIRED_SYSROOT_HEADERS if not (a.sysroot / h).is_file()]
+    cand_meson = a.sysroot.parent / "bin/meson"
+    if missing_hdrs or (not a.meson and not cand_meson.is_file() and shutil.which("meson") is None):
+        setup_script = repo_root / "tools/setup-resolute-sysroot.py"
+        if not setup_script.is_file():
+            raise FileNotFoundError(
+                f"Sysroot {a.sysroot} is missing sensor headers ({missing_hdrs[:3]}...) and {setup_script} was not found."
+            )
+        print(f"Populating Ubuntu 26.04 ARM64 sysroot (with sensor dev headers) at {a.sysroot.parent} ...", flush=True)
+        run(sys.executable, setup_script, "--workdir", a.sysroot.parent)
+        still_missing = [h for h in REQUIRED_SYSROOT_HEADERS if not (a.sysroot / h).is_file()]
+        if still_missing:
+            raise RuntimeError(f"Sysroot {a.sysroot} is still missing required sensor headers: {still_missing}")
+
     if not a.meson:
-        cand_meson = work / "mesa/bin/meson"
         a.meson = str(cand_meson) if cand_meson.is_file() else "meson"
 
-    out = a.output.resolve()
+    out = a.output
     if out.exists():
         shutil.rmtree(out)
     out.mkdir(parents=True)
@@ -206,10 +322,27 @@ def main():
     debs.mkdir()
 
     sysroot = build / "sysroot"
-    run("cp", "-a", "--reflink=auto", a.sysroot.resolve(), sysroot)
+    run("cp", "-a", "--reflink=auto", a.sysroot, sysroot)
     cross = build / "cross.ini"
-    orig_cross = a.cross_file.read_text()
-    cross.write_text(orig_cross.replace(str(a.sysroot.resolve()), str(sysroot)))
+    if a.cross_file is not None and a.cross_file.is_file():
+        orig_cross = a.cross_file.read_text().replace(str(a.sysroot), str(sysroot))
+        inject = []
+        if "protoc-c" not in orig_cross:
+            inject.append(f"protoc-c = '{protoc_c}'")
+        if "gdbus-codegen" not in orig_cross:
+            inject.append(f"gdbus-codegen = '{gdbus_codegen}'")
+        if inject and "[binaries]" in orig_cross:
+            orig_cross = orig_cross.replace("[binaries]\n", "[binaries]\n" + "\n".join(inject) + "\n", 1)
+        cross.write_text(orig_cross)
+    else:
+        cross.write_text(build_cross_ini(sysroot, protoc_c, gdbus_codegen))
+
+    # Do NOT leak cross PKG_CONFIG_* env vars into native (build-machine) Meson lookups;
+    # cross.ini [properties] sys_root + pkg_config_libdir scope pkg-config to the host (arm64) machine.
+    build_env = os.environ.copy()
+    build_env.pop("PKG_CONFIG_SYSROOT_DIR", None)
+    build_env.pop("PKG_CONFIG_LIBDIR", None)
+    build_env.pop("PKG_CONFIG_PATH", None)
 
     epoch = int(os.environ.get("SOURCE_DATE_EPOCH", "1798164000"))
     os.environ["SOURCE_DATE_EPOCH"] = str(epoch)
@@ -239,28 +372,32 @@ def main():
             ]
         log_path = build / f"{name}.log"
         with log_path.open("wb") as log:
-            run(a.meson, "setup", dst, src, "--cross-file", cross, *opts, stdout=log, stderr=subprocess.STDOUT)
-            run(a.meson, "compile", "-C", dst, stdout=log, stderr=subprocess.STDOUT)
+            run(a.meson, "setup", dst, src, "--cross-file", cross, *opts, env=build_env, stdout=log, stderr=subprocess.STDOUT)
+            run(a.meson, "compile", "-C", dst, env=build_env, stdout=log, stderr=subprocess.STDOUT)
             if name == "libssc":
-                run(a.meson, "install", "-C", dst, "--destdir", sysroot, stdout=log, stderr=subprocess.STDOUT)
+                run(a.meson, "install", "-C", dst, "--destdir", sysroot, env=build_env, stdout=log, stderr=subprocess.STDOUT)
             if name == "sensorproxy":
-                run(a.meson, "install", "-C", dst, "--destdir", build / "sensorproxy-install", stdout=log, stderr=subprocess.STDOUT)
+                run(a.meson, "install", "-C", dst, "--destdir", build / "sensorproxy-install", env=build_env, stdout=log, stderr=subprocess.STDOUT)
 
     # Stage yupei-sensors
     sensor = out / "stages/yupei-sensors"
     sensor.mkdir(parents=True)
 
-    # Adapted sensors-prepare
+    # Adapted sensors-prepare (verify every expected upstream token is replaced)
     prep_src = (a.ref_repo / "packaging/piano-sensors/usr/libexec/piano/sensors-prepare").read_text()
-    prep_yupei = (
-        prep_src
-        .replace("b'xiaomi,piano'", "b'xiaomi,yupei'")
-        .replace("piano device tree required", "yupei device tree required")
-        .replace("b'qcom,sm8750-adsp-pas'", "b'qcom,sm8735-adsp-pas'")
-        .replace("piano ADSP remoteproc", "yupei ADSP remoteproc")
-        .replace("/usr/share/piano/sensors", "/usr/share/yupei/sensors")
-        .replace("piano-sensors:", "yupei-sensors:")
-    )
+    replacements = [
+        ("b'xiaomi,piano'", "b'xiaomi,yupei'"),
+        ("piano device tree required", "yupei device tree required"),
+        ("b'qcom,sm8750-adsp-pas'", "b'qcom,sm8735-adsp-pas'"),
+        ("piano ADSP remoteproc", "yupei ADSP remoteproc"),
+        ("/usr/share/piano/sensors", "/usr/share/yupei/sensors"),
+        ("piano-sensors:", "yupei-sensors:"),
+    ]
+    prep_yupei = prep_src
+    for old, new in replacements:
+        if old not in prep_yupei:
+            raise RuntimeError(f"Upstream sensors-prepare template changed: missing expected token {old!r}")
+        prep_yupei = prep_yupei.replace(old, new)
     prep_dst = sensor / "usr/libexec/yupei/sensors-prepare"
     prep_dst.parent.mkdir(parents=True, exist_ok=True)
     prep_dst.write_text(prep_yupei)
