@@ -56,7 +56,7 @@ xiaomi-pad8-ubuntu/
 │   └── scripts/                     # yupei-switch-os、yupei-status、yupei-bt-address
 ├── tools/
 │   ├── extract-firmware.sh          # 从本机（root ADB）或官方线刷包提取闭源固件与原厂 DTBO
-│   ├── build-kernel.sh              # 一键拉取内核、打 24 个补丁、编译并本地 AVB 签名打包三镜像
+│   ├── build-kernel.sh              # 一键拉取内核、打 25 个补丁、编译并本地 AVB 签名打包三镜像
 │   ├── build-mesa.sh                # 无 LLVM 交叉编译 Mesa 26.2.6 (Adreno 825)
 │   ├── build-ubuntu-skyward.sh      # 组装 Ubuntu 26.04 ARM64 根文件系统与 Skyward 可刷入 ZIP
 │   ├── prepare-boot-dtb-yupei.py    # DTBO 离线隔离与 Gunyah arch_timer 导出工具
@@ -108,7 +108,7 @@ sudo apt-get install -y \
 
 ### 步骤 2：构建主线内核与 AVB 签名三镜像
 
-脚本会自动克隆 `yzddmr6/linux-sm8750`（基线 commit `e87020348`）、应用全部 24 个补丁、交叉编译内核与模块、隔离原厂 DTBO，并在 `./work/keys/avb-signing.pem` **本地自动生成**一把 4096-bit RSA 密钥完成 Boot Image v4 AVB 签名：
+脚本会自动克隆 `yzddmr6/linux-sm8750`（基线 commit `e87020348`）、应用全部 25 个补丁、交叉编译内核与模块、隔离原厂 DTBO，并在 `./work/keys/avb-signing.pem` **本地自动生成**一把 4096-bit RSA 密钥完成 Boot Image v4 AVB 签名：
 
 ```bash
 ./tools/build-kernel.sh --workdir ./work --firmware-dir ./work/firmware

@@ -1,0 +1,694 @@
+From 9121ab2200b4982a8f33babda7c44343a73cff50 Mon Sep 17 00:00:00 2001
+From: yupei-porting <yupei@localhost>
+Date: Tue, 29 Dec 2026 17:41:33 +0800
+Subject: [PATCH] power: supply: xiaomi_qbg/bq25980: fix teardown UAF, CP
+ refcounting, PPS abort/unplug & suspend races
+
+Harden the Xiaomi Pad 8 (yupei / SM8735P) ADSP QBG/MCA policy driver and
+TI BQ25960 charge pump coordination interface:
+
+1. xiaomi_qbg teardown & devm order (UAF + active charge pump on unbind):
+   - Replace early devm_work_autocancel/devm_delayed_work_autocancel with
+     explicit .remove/.shutdown teardown that marks removing/suspending,
+     cancels init_work & policy_work, cleanly shuts down BQ25960 + drops
+     PD to 5 V while GLINK is still live, neuters both PMIC GLINK clients
+     via pmic_glink_client_neuter(), wakes any blocked GLINK waiters with
+     -ENODEV, and cancels work again before devres releases power_supply
+     and GLINK resources.
+2. bq25960_cp_get_default() cross-driver lifetime & build reachability:
+   - Switch bq25960_cp.h guard from IS_ENABLED() to IS_REACHABLE() so
+     BATTERY_XIAOMI_QBG=y with CHARGER_BQ25980=m links cleanly.
+   - Add bq25960_cp_put() backed by try_module_get()/module_put() and a
+     per-device cp_users counter + completion drained in bq25980_remove()
+     so concurrent module unload or sysfs unbind cannot UAF while
+     xiaomi_qbg holds the charge-pump handle across msleep().
+3. PPS Phase A error cleanup & unplug state reset:
+   - Track cp_state_hinted so any Phase A error after writing
+     MCA_PROP_CP_STATE=1 reliably resets MCA_PROP_CP_STATE=0 in
+     xiaomi_qbg_stop_fast_charge().
+   - Remove duplicated cp_taper_done=false in want_inhibit and restore
+     cp_taper_done=false in the normal unplug (!online) path.
+4. Suspend/IRQ race fixes:
+   - Separate suspending from sleeping in xiaomi_qbg_prepare() so new
+     work/eval is blocked before cancel_work_sync(init_work) and
+     cancel_delayed_work_sync(policy_work), while stop_fast_charge() can
+     still issue GLINK teardown writes before setting sleeping=true.
+   - Disable/re-enable client->irq across bq25980_suspend()/resume() (and
+     in bq25980_remove()) and guard bq25980_irq_handler_thread() + the 4
+     unlocked register-reading property getters under bq->lock against
+     bq->suspended so suspend-time IRQs cannot permanently latch
+     fault_latched.
+---
+ drivers/power/supply/bq25980_charger.c |  56 ++++++-
+ drivers/power/supply/xiaomi_qbg.c      | 197 ++++++++++++++++++-------
+ include/linux/power/bq25960_cp.h       |   6 +-
+ 3 files changed, 200 insertions(+), 59 deletions(-)
+
+diff --git a/drivers/power/supply/bq25980_charger.c b/drivers/power/supply/bq25980_charger.c
+index 8e02e3c20..1583e1969 100644
+--- a/drivers/power/supply/bq25980_charger.c
++++ b/drivers/power/supply/bq25980_charger.c
+@@ -15,6 +15,7 @@
+ #include <linux/device.h>
+ #include <linux/moduleparam.h>
+ #include <linux/bitfield.h>
++#include <linux/completion.h>
+ #include <linux/pm.h>
+ #include <linux/power/bq25960_cp.h>
+ #include <linux/slab.h>
+@@ -121,6 +122,9 @@ struct bq25980_device {
+ 	u8 device_info;
+ 	bool fault_latched;
+ 	bool suspended;
++	struct completion cp_released;
++	unsigned int cp_users;
++	bool cp_removing;
+ };
+ 
+ static DEFINE_MUTEX(bq25960_cp_list_lock);
+@@ -824,14 +828,18 @@ static int bq25980_get_charger_property(struct power_supply *psy,
+ 		break;
+ 
+ 	case POWER_SUPPLY_PROP_INPUT_VOLTAGE_LIMIT:
+-		ret = bq25980_get_input_volt_lim(bq);
++		mutex_lock(&bq->lock);
++		ret = bq->suspended ? 0 : bq25980_get_input_volt_lim(bq);
++		mutex_unlock(&bq->lock);
+ 		if (ret < 0)
+ 			return ret;
+ 		val->intval = ret;
+ 		break;
+ 
+ 	case POWER_SUPPLY_PROP_INPUT_CURRENT_LIMIT:
+-		ret = bq25980_get_input_curr_lim(bq);
++		mutex_lock(&bq->lock);
++		ret = bq->suspended ? 0 : bq25980_get_input_curr_lim(bq);
++		mutex_unlock(&bq->lock);
+ 		if (ret < 0)
+ 			return ret;
+ 
+@@ -905,7 +913,9 @@ static int bq25980_get_charger_property(struct power_supply *psy,
+ 		break;
+ 
+ 	case POWER_SUPPLY_PROP_CONSTANT_CHARGE_CURRENT:
+-		ret = bq25980_get_const_charge_curr(bq);
++		mutex_lock(&bq->lock);
++		ret = bq->suspended ? 0 : bq25980_get_const_charge_curr(bq);
++		mutex_unlock(&bq->lock);
+ 		if (ret < 0)
+ 			return ret;
+ 
+@@ -913,7 +923,9 @@ static int bq25980_get_charger_property(struct power_supply *psy,
+ 		break;
+ 
+ 	case POWER_SUPPLY_PROP_CONSTANT_CHARGE_VOLTAGE:
+-		ret = bq25980_get_const_charge_volt(bq);
++		mutex_lock(&bq->lock);
++		ret = bq->suspended ? 0 : bq25980_get_const_charge_volt(bq);
++		mutex_unlock(&bq->lock);
+ 		if (ret < 0)
+ 			return ret;
+ 
+@@ -936,6 +948,10 @@ static irqreturn_t bq25980_irq_handler_thread(int irq, void *private)
+ 	int ret;
+ 
+ 	mutex_lock(&bq->lock);
++	if (READ_ONCE(bq->suspended)) {
++		mutex_unlock(&bq->lock);
++		return IRQ_HANDLED;
++	}
+ 	regmap_read(bq->regmap, BQ25980_FLAG1, &f1);
+ 	regmap_read(bq->regmap, BQ25980_FLAG2, &f2);
+ 	regmap_read(bq->regmap, BQ25980_FLAG3, &f3);
+@@ -1528,11 +1544,28 @@ struct bq25980_device *bq25960_cp_get_default(void)
+ 
+ 	mutex_lock(&bq25960_cp_list_lock);
+ 	cp = bq25960_default_cp;
++	if (cp && !cp->cp_removing && try_module_get(THIS_MODULE))
++		cp->cp_users++;
++	else
++		cp = NULL;
+ 	mutex_unlock(&bq25960_cp_list_lock);
+ 	return cp;
+ }
+ EXPORT_SYMBOL_GPL(bq25960_cp_get_default);
+ 
++void bq25960_cp_put(struct bq25980_device *bq)
++{
++	if (!bq)
++		return;
++
++	mutex_lock(&bq25960_cp_list_lock);
++	if (bq->cp_users > 0 && --bq->cp_users == 0)
++		complete(&bq->cp_released);
++	mutex_unlock(&bq25960_cp_list_lock);
++	module_put(THIS_MODULE);
++}
++EXPORT_SYMBOL_GPL(bq25960_cp_put);
++
+ int bq25960_cp_set_enable(struct bq25980_device *bq, bool enable)
+ {
+ 	unsigned int dummy;
+@@ -1694,6 +1727,8 @@ static int bq25980_suspend(struct device *dev)
+ {
+ 	struct bq25980_device *bq = dev_get_drvdata(dev);
+ 
++	if (bq->client->irq)
++		disable_irq(bq->client->irq);
+ 	cancel_delayed_work_sync(&bq->wdt_work);
+ 	mutex_lock(&bq->lock);
+ 	/* Mandatory safety rule: always turn OFF charge pump before s2idle */
+@@ -1719,6 +1754,8 @@ static int bq25980_resume(struct device *dev)
+ 							    2000, 20000)));
+ 	}
+ 	mutex_unlock(&bq->lock);
++	if (bq->client->irq)
++		enable_irq(bq->client->irq);
+ 	return 0;
+ }
+ 
+@@ -1727,12 +1764,21 @@ static DEFINE_SIMPLE_DEV_PM_OPS(bq25980_pm_ops, bq25980_suspend, bq25980_resume)
+ static void bq25980_remove(struct i2c_client *client)
+ {
+ 	struct bq25980_device *bq = i2c_get_clientdata(client);
++	bool wait_cp = false;
+ 
+ 	mutex_lock(&bq25960_cp_list_lock);
++	bq->cp_removing = true;
+ 	if (bq25960_default_cp == bq)
+ 		bq25960_default_cp = NULL;
++	if (bq->cp_users > 0 && --bq->cp_users > 0)
++		wait_cp = true;
+ 	mutex_unlock(&bq25960_cp_list_lock);
+ 
++	if (wait_cp)
++		wait_for_completion(&bq->cp_released);
++
++	if (client->irq)
++		disable_irq(client->irq);
+ 	cancel_delayed_work_sync(&bq->wdt_work);
+ 	mutex_lock(&bq->lock);
+ 	bq25980_set_chg_en(bq, false);
+@@ -1755,6 +1801,8 @@ static int bq25980_probe(struct i2c_client *client)
+ 	bq->dev = dev;
+ 
+ 	mutex_init(&bq->lock);
++	init_completion(&bq->cp_released);
++	bq->cp_users = 1;
+ 	INIT_DELAYED_WORK(&bq->wdt_work, bq25980_wdt_work);
+ 
+ 	strscpy(bq->model_name, id->name, sizeof(bq->model_name));
+diff --git a/drivers/power/supply/xiaomi_qbg.c b/drivers/power/supply/xiaomi_qbg.c
+index 03a252511..817acb418 100644
+--- a/drivers/power/supply/xiaomi_qbg.c
++++ b/drivers/power/supply/xiaomi_qbg.c
+@@ -21,7 +21,6 @@
+ #include <linux/auxiliary_bus.h>
+ #include <linux/completion.h>
+ #include <linux/delay.h>
+-#include <linux/devm-helpers.h>
+ #include <linux/jiffies.h>
+ #include <linux/math.h>
+ #include <linux/module.h>
+@@ -236,6 +235,7 @@ struct xiaomi_qbg {
+ 
+ 	enum qbg_cp_state cp_state;
+ 	bool cp_active;
++	bool cp_state_hinted;
+ 	enum qbg_pps_stage pps_stage;
+ 	u32 cp_req_mv;
+ 	u32 cp_req_ma;
+@@ -253,7 +253,9 @@ struct xiaomi_qbg {
+ 	const char *last_pps_skip_reason;
+ 
+ 	bool ws_held;
++	bool suspending;
+ 	bool sleeping;
++	bool removing;
+ };
+ 
+ static u32 xiaomi_qbg_pps_word(u32 mv, u32 ma)
+@@ -309,17 +311,20 @@ static void xiaomi_mca_callback(const void *data, size_t len, void *priv)
+ 			return;
+ 
+ 		id = le32_to_cpu(msg->id);
++		if (READ_ONCE(xq->removing))
++			return;
+ 		if (id == MCA_NOTIFY_TYPE_CHANGE ||
+ 		    id == MCA_NOTIFY_TYPEC_CHANGE ||
+ 		    id == MCA_NOTIFY_BOOST ||
+ 		    id == MCA_NOTIFY_LPD_STATUS) {
+-			if (xq->usb_psy)
+-				power_supply_changed(xq->usb_psy);
+-			if (xq->bat_psy)
+-				power_supply_changed(xq->bat_psy);
+-			if (!READ_ONCE(xq->sleeping))
++			if (!READ_ONCE(xq->suspending)) {
++				if (xq->usb_psy)
++					power_supply_changed(xq->usb_psy);
++				if (xq->bat_psy)
++					power_supply_changed(xq->bat_psy);
+ 				mod_delayed_work(system_dfl_wq, &xq->policy_work,
+ 						 msecs_to_jiffies(200));
++			}
+ 		}
+ 		return;
+ 	}
+@@ -337,7 +342,7 @@ static void xiaomi_qbg_pdr_notify(void *priv, int state)
+ 	xq->qbg.service_up = up;
+ 	spin_unlock_irqrestore(&xq->qbg.rx_lock, flags);
+ 
+-	if (up)
++	if (up && !READ_ONCE(xq->suspending) && !READ_ONCE(xq->removing))
+ 		schedule_work(&xq->init_work);
+ }
+ 
+@@ -351,7 +356,7 @@ static void xiaomi_mca_pdr_notify(void *priv, int state)
+ 	xq->mca.service_up = up;
+ 	spin_unlock_irqrestore(&xq->mca.rx_lock, flags);
+ 
+-	if (up && !READ_ONCE(xq->sleeping))
++	if (up && !READ_ONCE(xq->suspending) && !READ_ONCE(xq->removing))
+ 		mod_delayed_work(system_dfl_wq, &xq->policy_work, msecs_to_jiffies(500));
+ }
+ 
+@@ -562,10 +567,11 @@ static void xiaomi_qbg_stop_fast_charge(struct xiaomi_qbg *xq, bool unplug, cons
+ 
+ 	lockdep_assert_held(&xq->policy_lock);
+ 
+-	if (xq->cp_state != QBG_CP_OFF || xq->cp_active) {
++	if (xq->cp_state != QBG_CP_OFF || xq->cp_active || xq->cp_state_hinted) {
+ 		if (cp)
+ 			bq25960_cp_set_enable(cp, false);
+ 		xiaomi_mca_write_u8(xq, MCA_PROP_CP_STATE, 0);
++		xq->cp_state_hinted = false;
+ 		xq->cp_state = QBG_CP_OFF;
+ 		WRITE_ONCE(xq->cp_active, false);
+ 		xq->pps_stage = QBG_PPS_OFF;
+@@ -580,6 +586,7 @@ static void xiaomi_qbg_stop_fast_charge(struct xiaomi_qbg *xq, bool unplug, cons
+ 		/* Defensive: ensure hardware pump stays off */
+ 		bq25960_cp_set_enable(cp, false);
+ 	}
++	bq25960_cp_put(cp);
+ 
+ 	if (xq->hv_pd_active) {
+ 		if (!unplug) {
+@@ -683,26 +690,22 @@ static void xiaomi_qbg_scan_pdos(struct xiaomi_qbg *xq, u32 real_type, u32 pd_st
+ 	}
+ }
+ 
+-static bool xiaomi_qbg_try_pps_cp_locked(struct xiaomi_qbg *xq, u32 vbat_mv,
+-					 s32 temp_decic, u32 pps_min_mv,
+-					 u32 pps_max_mv, u32 pps_max_ma)
++/* Returns: 1 = PPS active/opening, 0 = clean skip/handoff, -1 = error abort */
++static int xiaomi_qbg_try_pps_cp_with_dev_locked(struct xiaomi_qbg *xq,
++						 struct bq25980_device *cp,
++						 u32 vbat_mv, s32 temp_decic,
++						 u32 pps_min_mv, u32 pps_max_mv,
++						 u32 pps_max_ma)
+ {
+-	struct bq25980_device *cp = bq25960_cp_get_default();
+ 	struct bq25960_cp_telemetry telem = {};
+ 	enum qbg_pps_stage next_stage;
+ 	u32 min_req_mv, max_req_mv, target_ibus_ma, stage_cap_ma;
+ 	u32 req_mv, req_ma;
+ 	int ret, tries;
+-
+-	if (!cp) {
+-		if (xiaomi_qbg_should_log_pps_skip(xq, "no-cp"))
+-			dev_info(xq->dev, "PPS skipped: BQ25960 charge pump device not registered\n");
+-		return false;
+-	}
+ 	if (bq25960_cp_has_fault(cp)) {
+ 		if (xiaomi_qbg_should_log_pps_skip(xq, "cp-fault"))
+ 			dev_warn(xq->dev, "PPS skipped: BQ25960 hardware fault latched\n");
+-		return false;
++		return 0;
+ 	}
+ 	if (xq->cp_taper_done) {
+ 		if (vbat_mv < 4300) {
+@@ -712,7 +715,7 @@ static bool xiaomi_qbg_try_pps_cp_locked(struct xiaomi_qbg *xq, u32 vbat_mv,
+ 				dev_info(xq->dev,
+ 					 "PPS skipped: CV taper complete, finishing on Buck (vbat=%u mV)\n",
+ 					 vbat_mv);
+-			return false;
++			return 0;
+ 		}
+ 	}
+ 	if (xq->cp_state == QBG_CP_OFF && xq->cp_fail_count >= QBG_CP_MAX_FAILS) {
+@@ -720,7 +723,7 @@ static bool xiaomi_qbg_try_pps_cp_locked(struct xiaomi_qbg *xq, u32 vbat_mv,
+ 			dev_warn(xq->dev,
+ 				 "PPS skipped: BQ25960 failed %u times on this attachment (falling back to Buck)\n",
+ 				 xq->cp_fail_count);
+-		return false;
++		return 0;
+ 	}
+ 
+ 	if (temp_decic < QBG_PPS_TEMP_MIN_DECIC || temp_decic > QBG_PPS_TEMP_MAX_DECIC) {
+@@ -728,21 +731,21 @@ static bool xiaomi_qbg_try_pps_cp_locked(struct xiaomi_qbg *xq, u32 vbat_mv,
+ 			dev_info(xq->dev,
+ 				 "PPS skipped: battery temp=%d.%d C outside [15.0, 45.0] C\n",
+ 				 temp_decic / 10, abs(temp_decic % 10));
+-		return false;
++		return 0;
+ 	}
+ 	if (vbat_mv < QBG_PPS_VBAT_MIN_MV || vbat_mv >= QBG_PPS_VBAT_MAX_MV) {
+ 		if (xiaomi_qbg_should_log_pps_skip(xq, "vbat-window"))
+ 			dev_info(xq->dev,
+ 				 "PPS skipped: vbat=%u mV outside [%u, %u) mV\n",
+ 				 vbat_mv, QBG_PPS_VBAT_MIN_MV, QBG_PPS_VBAT_MAX_MV);
+-		return false;
++		return 0;
+ 	}
+ 
+ 	if (bq25960_cp_get_telemetry(cp, &telem) || telem.faulted ||
+ 	    telem.tdie_decic >= QBG_PPS_TDIE_MAX_DECIC) {
+ 		dev_warn(xq->dev, "BQ25960 telemetry unsafe (fault=%d tdie=%d.%d C)\n",
+ 			 telem.faulted, telem.tdie_decic / 10, abs(telem.tdie_decic % 10));
+-		return false;
++		return 0;
+ 	}
+ 
+ 	min_req_mv = max_t(u32, pps_min_mv, QBG_PPS_MV_MIN);
+@@ -758,7 +761,7 @@ static bool xiaomi_qbg_try_pps_cp_locked(struct xiaomi_qbg *xq, u32 vbat_mv,
+ 				dev_info(xq->dev,
+ 					 "PPS skipped: opening voltage %u mV outside APDO [%u, %u] mV\n",
+ 					 start_mv, min_req_mv, max_req_mv);
+-			return false;
++			return 0;
+ 		}
+ 
+ 		req_ma = rounddown(clamp_t(u32, min_t(u32, pps_max_ma, 2400U),
+@@ -784,6 +787,7 @@ static bool xiaomi_qbg_try_pps_cp_locked(struct xiaomi_qbg *xq, u32 vbat_mv,
+ 		xq->icl_boosted = true;
+ 
+ 		/* Best-effort CP state hint to ADSP (do not abort if ADSP ignores 0x201c) */
++		xq->cp_state_hinted = true;
+ 		ret = xiaomi_mca_write_u8(xq, MCA_PROP_CP_STATE, 1);
+ 		if (ret)
+ 			dev_dbg(xq->dev, "MCA_PROP_CP_STATE=1 returned %d (continuing)\n", ret);
+@@ -803,7 +807,8 @@ static bool xiaomi_qbg_try_pps_cp_locked(struct xiaomi_qbg *xq, u32 vbat_mv,
+ 		/* Wait for VBUS at BQ25960 input to settle inside [2*VBAT+180, start_mv+250] */
+ 		for (tries = 0; tries < 6; tries++) {
+ 			msleep(100);
+-			if (READ_ONCE(xq->sleeping))
++			if (READ_ONCE(xq->sleeping) || READ_ONCE(xq->suspending) ||
++			    READ_ONCE(xq->removing))
+ 				goto err_abort;
+ 			if (bq25960_cp_get_telemetry(cp, &telem) || telem.faulted)
+ 				goto err_abort;
+@@ -864,7 +869,7 @@ static bool xiaomi_qbg_try_pps_cp_locked(struct xiaomi_qbg *xq, u32 vbat_mv,
+ 			 "BQ25960 PPS 2:1 OPENING: req=%u mV/%u mA cp_vbus=%d mV cp_ibus=%d mA vbat=%u mV tdie=%d.%d C (CTRL2=%02x)\n",
+ 			 start_mv, req_ma, telem.vbus_mv, telem.ibus_ma, vbat_mv,
+ 			 telem.tdie_decic / 10, abs(telem.tdie_decic % 10), telem.ctrl2);
+-		return true;
++		return 1;
+ 	}
+ 
+ 	/* --- Phase B: Verify pump stayed alive & within VBUS/thermal bounds --- */
+@@ -902,7 +907,7 @@ static bool xiaomi_qbg_try_pps_cp_locked(struct xiaomi_qbg *xq, u32 vbat_mv,
+ 				 "BQ25960 PPS 2:1 stage=1 (20W active): req=%u mV/%u mA cp_vbus=%d mV cp_ibus=%d mA vbat=%u mV tdie=%d.%d C\n",
+ 				 xq->cp_req_mv, xq->cp_req_ma, telem.vbus_mv, telem.ibus_ma,
+ 				 vbat_mv, telem.tdie_decic / 10, abs(telem.tdie_decic % 10));
+-			return true;
++			return 1;
+ 		}
+ 		if (++xq->cp_open_polls > QBG_PPS_OPEN_MAX_POLLS) {
+ 			if (telem.ibus_ma >= 350) {
+@@ -911,7 +916,7 @@ static bool xiaomi_qbg_try_pps_cp_locked(struct xiaomi_qbg *xq, u32 vbat_mv,
+ 				dev_info(xq->dev,
+ 					 "BQ25960 PPS 2:1 stage=1 (low-current active): cp_ibus=%d mA\n",
+ 					 telem.ibus_ma);
+-				return true;
++				return 1;
+ 			}
+ 			dev_warn(xq->dev,
+ 				 "BQ25960 PPS opening timed out with low IBUS=%d mA (req=%u mV)\n",
+@@ -929,7 +934,7 @@ static bool xiaomi_qbg_try_pps_cp_locked(struct xiaomi_qbg *xq, u32 vbat_mv,
+ 		if (ret)
+ 			goto err_abort;
+ 		xq->cp_req_mv = req_mv;
+-		return true;
++		return 1;
+ 	}
+ 
+ 	/* --- Phase D: Active closed-loop stepped 20W -> 30W -> 45W regulation --- */
+@@ -979,7 +984,7 @@ static bool xiaomi_qbg_try_pps_cp_locked(struct xiaomi_qbg *xq, u32 vbat_mv,
+ 			dev_info(xq->dev,
+ 				 "BQ25960 PPS CV taper complete (vbat=%u mV ibus=%d mA): handoff to Buck\n",
+ 				 vbat_mv, telem.ibus_ma);
+-			return false;
++			return 0;
+ 		}
+ 		req_mv = req_mv > 40 ? req_mv - 40 : min_req_mv;
+ 	} else {
+@@ -1031,12 +1036,36 @@ static bool xiaomi_qbg_try_pps_cp_locked(struct xiaomi_qbg *xq, u32 vbat_mv,
+ 			 telem.ibus_ma, target_ibus_ma, vbat_mv,
+ 			 telem.tdie_decic / 10, abs(telem.tdie_decic % 10));
+ 	}
+-	return true;
++	return 1;
+ 
+ err_abort:
+-	xq->cp_fail_count++;
+-	xiaomi_qbg_stop_fast_charge(xq, false, "pps-error");
+-	return false;
++	bq25960_cp_set_enable(cp, false);
++	return -1;
++}
++
++static bool xiaomi_qbg_try_pps_cp_locked(struct xiaomi_qbg *xq, u32 vbat_mv,
++					 s32 temp_decic, u32 pps_min_mv,
++					 u32 pps_max_mv, u32 pps_max_ma)
++{
++	struct bq25980_device *cp = bq25960_cp_get_default();
++	int ret;
++
++	if (!cp) {
++		if (xiaomi_qbg_should_log_pps_skip(xq, "no-cp"))
++			dev_info(xq->dev, "PPS skipped: BQ25960 charge pump device not registered\n");
++		return false;
++	}
++
++	ret = xiaomi_qbg_try_pps_cp_with_dev_locked(xq, cp, vbat_mv, temp_decic,
++						    pps_min_mv, pps_max_mv, pps_max_ma);
++	bq25960_cp_put(cp);
++
++	if (ret < 0) {
++		xq->cp_fail_count++;
++		xiaomi_qbg_stop_fast_charge(xq, false, "pps-error");
++		return false;
++	}
++	return ret > 0;
+ }
+ 
+ static void xiaomi_qbg_policy_eval_locked(struct xiaomi_qbg *xq)
+@@ -1050,7 +1079,8 @@ static void xiaomi_qbg_policy_eval_locked(struct xiaomi_qbg *xq)
+ 
+ 	lockdep_assert_held(&xq->policy_lock);
+ 
+-	if (READ_ONCE(xq->sleeping))
++	if (READ_ONCE(xq->sleeping) || READ_ONCE(xq->suspending) ||
++	    READ_ONCE(xq->removing))
+ 		return;
+ 
+ 	ret = xiaomi_chan_read_u32(xq, &xq->qbg, QBG_PROP_RSOC, &soc);
+@@ -1099,7 +1129,6 @@ static void xiaomi_qbg_policy_eval_locked(struct xiaomi_qbg *xq)
+ 		if (!online) {
+ 			xq->pdo_cache_valid = false;
+ 			xq->cp_fail_count = 0;
+-		xq->cp_taper_done = false;
+ 			xq->cp_taper_done = false;
+ 			xq->last_pps_skip_reason = NULL;
+ 			xq->applied_icl_ma = 0;
+@@ -1113,6 +1142,7 @@ static void xiaomi_qbg_policy_eval_locked(struct xiaomi_qbg *xq)
+ 		xiaomi_qbg_stop_fast_charge(xq, true, "unplugged");
+ 		xq->pdo_cache_valid = false;
+ 		xq->cp_fail_count = 0;
++		xq->cp_taper_done = false;
+ 		xq->last_pps_skip_reason = NULL;
+ 		xq->applied_icl_ma = 0;
+ 		xq->applied_fcc_ma = 0;
+@@ -1258,6 +1288,9 @@ static void xiaomi_qbg_policy_work(struct work_struct *work)
+ 		interval = QBG_POLICY_INTERVAL;
+ 	mutex_unlock(&xq->policy_lock);
+ 
++	if (READ_ONCE(xq->suspending) || READ_ONCE(xq->removing))
++		return;
++
+ 	if (xq->bat_psy)
+ 		power_supply_changed(xq->bat_psy);
+ 	if (xq->usb_psy)
+@@ -1269,7 +1302,8 @@ static void xiaomi_qbg_policy_work(struct work_struct *work)
+ 	 * PMIC_GLINK_NOTIFY (MCA_NOTIFY_TYPE_CHANGE / TYPEC_CHANGE / BOOST)
+ 	 * to re-arm policy_work immediately on next cable attachment.
+ 	 */
+-	if (!READ_ONCE(xq->sleeping) &&
++	if (!READ_ONCE(xq->sleeping) && !READ_ONCE(xq->suspending) &&
++	    !READ_ONCE(xq->removing) &&
+ 	    !xiaomi_chan_read_u32(xq, &xq->mca, MCA_PROP_USB_ONLINE, &online) &&
+ 	    online)
+ 		queue_delayed_work(system_dfl_wq, &xq->policy_work, interval);
+@@ -1480,11 +1514,14 @@ static int xiaomi_qbg_bat_set_property(struct power_supply *psy,
+ 		return -EINVAL;
+ 	}
+ 
+-	xiaomi_qbg_policy_eval_locked(xq);
++	if (!READ_ONCE(xq->suspending) && !READ_ONCE(xq->removing))
++		xiaomi_qbg_policy_eval_locked(xq);
+ 	mutex_unlock(&xq->policy_lock);
+ 
+-	power_supply_changed(psy);
+-	mod_delayed_work(system_dfl_wq, &xq->policy_work, QBG_POLICY_INTERVAL);
++	if (!READ_ONCE(xq->suspending) && !READ_ONCE(xq->removing)) {
++		power_supply_changed(psy);
++		mod_delayed_work(system_dfl_wq, &xq->policy_work, QBG_POLICY_INTERVAL);
++	}
+ 	return 0;
+ }
+ 
+@@ -1641,13 +1678,15 @@ static void xiaomi_qbg_init_work(struct work_struct *work)
+ 		 soc, r_soc, vbat, r_vbat, (s32)ibat, (s32)temp, rm, fcc, dc, cyc,
+ 		 online, r_usb, vbus, (s32)ibus, st, rtype, pd_state);
+ 
++	if (READ_ONCE(xq->suspending) || READ_ONCE(xq->removing))
++		return;
++
+ 	if (xq->bat_psy)
+ 		power_supply_changed(xq->bat_psy);
+ 	if (xq->usb_psy)
+ 		power_supply_changed(xq->usb_psy);
+ 
+-	if (!READ_ONCE(xq->sleeping))
+-		mod_delayed_work(system_dfl_wq, &xq->policy_work, msecs_to_jiffies(500));
++	mod_delayed_work(system_dfl_wq, &xq->policy_work, msecs_to_jiffies(500));
+ }
+ 
+ static int xiaomi_qbg_init_chan(struct device *dev, struct xiaomi_glink_chan *ch,
+@@ -1680,9 +1719,12 @@ static int xiaomi_qbg_prepare(struct device *dev)
+ 	struct xiaomi_qbg *xq = dev_get_drvdata(dev);
+ 
+ 	/*
+-	 * Run teardown in PM .prepare() before any I2C controller (i2c11)
+-	 * or GLINK transport enters .suspend().
++	 * Block new work scheduling before cancelling in-flight works, then
++	 * tear down PPS / BQ25960 in PM .prepare() while i2c11 and GLINK
++	 * are still active.
+ 	 */
++	WRITE_ONCE(xq->suspending, true);
++	cancel_work_sync(&xq->init_work);
+ 	cancel_delayed_work_sync(&xq->policy_work);
+ 	mutex_lock(&xq->policy_lock);
+ 	xiaomi_qbg_stop_fast_charge(xq, false, "suspend");
+@@ -1697,10 +1739,60 @@ static void xiaomi_qbg_complete(struct device *dev)
+ 
+ 	mutex_lock(&xq->policy_lock);
+ 	WRITE_ONCE(xq->sleeping, false);
++	WRITE_ONCE(xq->suspending, false);
+ 	xq->applied_icl_ma = 0;
+ 	xq->applied_fcc_ma = 0;
+ 	mutex_unlock(&xq->policy_lock);
+-	mod_delayed_work(system_dfl_wq, &xq->policy_work, msecs_to_jiffies(500));
++	if (!READ_ONCE(xq->removing))
++		mod_delayed_work(system_dfl_wq, &xq->policy_work, msecs_to_jiffies(500));
++}
++
++static void xiaomi_qbg_teardown(struct xiaomi_qbg *xq, const char *reason)
++{
++	WRITE_ONCE(xq->removing, true);
++	WRITE_ONCE(xq->suspending, true);
++	cancel_work_sync(&xq->init_work);
++	cancel_delayed_work_sync(&xq->policy_work);
++
++	mutex_lock(&xq->policy_lock);
++	xiaomi_qbg_stop_fast_charge(xq, false, reason);
++	WRITE_ONCE(xq->sleeping, true);
++	mutex_unlock(&xq->policy_lock);
++
++	pmic_glink_client_neuter(xq->qbg.client);
++	pmic_glink_client_neuter(xq->mca.client);
++	{
++		struct xiaomi_glink_chan *chans[2] = { &xq->qbg, &xq->mca };
++		unsigned long flags;
++		int i;
++
++		for (i = 0; i < 2; i++) {
++			spin_lock_irqsave(&chans[i]->rx_lock, flags);
++			chans[i]->service_up = false;
++			if (chans[i]->waiting) {
++				chans[i]->rx_err = -ENODEV;
++				chans[i]->waiting = false;
++				complete(&chans[i]->ack);
++			}
++			spin_unlock_irqrestore(&chans[i]->rx_lock, flags);
++		}
++	}
++	cancel_work_sync(&xq->init_work);
++	cancel_delayed_work_sync(&xq->policy_work);
++}
++
++static void xiaomi_qbg_remove(struct auxiliary_device *adev)
++{
++	struct xiaomi_qbg *xq = dev_get_drvdata(&adev->dev);
++
++	xiaomi_qbg_teardown(xq, "remove");
++}
++
++static void xiaomi_qbg_shutdown(struct auxiliary_device *adev)
++{
++	struct xiaomi_qbg *xq = dev_get_drvdata(&adev->dev);
++
++	xiaomi_qbg_teardown(xq, "shutdown");
+ }
+ 
+ static const struct dev_pm_ops xiaomi_qbg_pm_ops = {
+@@ -1737,13 +1829,8 @@ static int xiaomi_qbg_probe(struct auxiliary_device *adev,
+ 	if (ret)
+ 		return ret;
+ 
+-	ret = devm_work_autocancel(dev, &xq->init_work, xiaomi_qbg_init_work);
+-	if (ret)
+-		return ret;
+-
+-	ret = devm_delayed_work_autocancel(dev, &xq->policy_work, xiaomi_qbg_policy_work);
+-	if (ret)
+-		return ret;
++	INIT_WORK(&xq->init_work, xiaomi_qbg_init_work);
++	INIT_DELAYED_WORK(&xq->policy_work, xiaomi_qbg_policy_work);
+ 
+ 	ret = xiaomi_qbg_init_chan(dev, &xq->qbg, PMIC_GLINK_OWNER_XIAOMI_QBG,
+ 				   xiaomi_qbg_callback, xiaomi_qbg_pdr_notify, xq);
+@@ -1782,6 +1869,8 @@ MODULE_DEVICE_TABLE(auxiliary, xiaomi_qbg_id_table);
+ static struct auxiliary_driver xiaomi_qbg_driver = {
+ 	.name = "pmic_glink_xiaomi_qbg",
+ 	.probe = xiaomi_qbg_probe,
++	.remove = xiaomi_qbg_remove,
++	.shutdown = xiaomi_qbg_shutdown,
+ 	.id_table = xiaomi_qbg_id_table,
+ 	.driver = {
+ 		.pm = pm_sleep_ptr(&xiaomi_qbg_pm_ops),
+diff --git a/include/linux/power/bq25960_cp.h b/include/linux/power/bq25960_cp.h
+index bd89719d7..c322429e0 100644
+--- a/include/linux/power/bq25960_cp.h
++++ b/include/linux/power/bq25960_cp.h
+@@ -31,8 +31,9 @@ struct bq25960_cp_telemetry {
+ 	u8 flag5;
+ };
+ 
+-#if IS_ENABLED(CONFIG_CHARGER_BQ25980)
++#if IS_REACHABLE(CONFIG_CHARGER_BQ25980)
+ struct bq25980_device *bq25960_cp_get_default(void);
++void bq25960_cp_put(struct bq25980_device *bq);
+ int bq25960_cp_set_enable(struct bq25980_device *bq, bool enable);
+ int bq25960_cp_kick_watchdog(struct bq25980_device *bq);
+ int bq25960_cp_get_telemetry(struct bq25980_device *bq,
+@@ -43,6 +44,9 @@ static inline struct bq25980_device *bq25960_cp_get_default(void)
+ {
+ 	return NULL;
+ }
++static inline void bq25960_cp_put(struct bq25980_device *bq)
++{
++}
+ static inline int bq25960_cp_set_enable(struct bq25980_device *bq, bool enable)
+ {
+ 	return -ENODEV;
