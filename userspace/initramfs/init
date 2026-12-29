@@ -34,12 +34,19 @@ if [ ! -x /skyward/map ]; then
 fi
 
 # Wait briefly for async UFS LUN enumeration before invoking /skyward/map
+if sleep 0.1 2>/dev/null; then
+    wait_step=0.1
+    wait_max=40
+else
+    wait_step=1
+    wait_max=8
+fi
 wait_i=0
-while [ "$wait_i" -lt 40 ]; do
+while [ "$wait_i" -lt "$wait_max" ]; do
     if grep -q '^PARTNAME=userdata$' /sys/class/block/*/uevent 2>/dev/null; then
         break
     fi
-    sleep 0.1
+    sleep "$wait_step"
     wait_i=$((wait_i + 1))
 done
 

@@ -161,16 +161,22 @@ map_wcn7750_wifi_files() {
 
 maybe_extract_thp_calibration() {
     local fw_dir="$1"
-    local ini="$fw_dir/thp-cfg/yupei_nova_csot_thp_config.ini"
-    local out_json="$fw_dir/thp-cfg/yupei-csot-calibration.json"
     local extractor=""
+    local need_any=0
+    local panel ini out_json
 
-    if [ -f "$out_json" ]; then
+    for panel in csot boe; do
+        ini="$fw_dir/thp-cfg/yupei_nova_${panel}_thp_config.ini"
+        out_json="$fw_dir/thp-cfg/yupei-${panel}-calibration.json"
+        if [ -f "$ini" ] && [ ! -f "$out_json" ]; then
+            need_any=1
+            break
+        fi
+    done
+    if [ "$need_any" -eq 0 ]; then
         return 0
     fi
-    if [ ! -f "$ini" ]; then
-        return 0
-    fi
+
     for cand in \
         "$REF_REPO/tools/extract-thp-calibration.py" \
         "$WORKDIR/release-unpacked/userspace/host-tools/extract-thp-calibration.py"; do
@@ -185,14 +191,22 @@ maybe_extract_thp_calibration() {
             extractor="$REF_REPO/tools/extract-thp-calibration.py"
         fi
     fi
-    if [ -n "$extractor" ] && [ -f "$extractor" ]; then
-        echo "=== Generating private yupei-csot-calibration.json from stock INI ==="
-        python3 "$extractor" --input "$ini" --output "$out_json" || \
-            echo "  [WARN] Automatic calibration extraction failed; check $extractor options." >&2
-    else
-        echo "Note: Found $ini, but extract-thp-calibration.py not present."
-        echo "      It will also be generated automatically during tools/pack-from-release.sh."
-    fi
+
+    for panel in csot boe; do
+        ini="$fw_dir/thp-cfg/yupei_nova_${panel}_thp_config.ini"
+        out_json="$fw_dir/thp-cfg/yupei-${panel}-calibration.json"
+        if [ ! -f "$ini" ] || [ -f "$out_json" ]; then
+            continue
+        fi
+        if [ -n "$extractor" ] && [ -f "$extractor" ]; then
+            echo "=== Generating private yupei-${panel}-calibration.json from stock INI ==="
+            python3 "$extractor" --input "$ini" --output "$out_json" || \
+                echo "  [WARN] Automatic calibration extraction failed for ${panel}; check $extractor options." >&2
+        else
+            echo "Note: Found $ini, but extract-thp-calibration.py not present."
+            echo "      It will also be generated automatically during tools/pack-from-release.sh."
+        fi
+    done
 }
 
 adb_pull_root_file() {
@@ -562,9 +576,25 @@ verify_firmware() {
     check_file "qca/ornnv10.bin" "WCN7750 BT NVM config"
 
     echo "--- Touch (NT36532E), Keyboard (WN8030), Speakers (SIA9187) ---"
-    check_file "novatek/yupei/novatek_nt36532_yupei_fw_csot.bin" "NT36532E CSOT touch firmware"
-    check_opt_file "novatek/yupei/novatek_nt36532_yupei_fw_boe.bin" "NT36532E BOE touch firmware (if BOE panel)"
-    check_file "thp-cfg/yupei-csot-calibration.json" "Private THP electrode calibration JSON"
+    local has_touch_fw=0 has_touch_cal=0
+    for panel in csot boe; do
+        if [ -f "$dir/novatek/yupei/novatek_nt36532_yupei_fw_${panel}.bin" ] && [ -s "$dir/novatek/yupei/novatek_nt36532_yupei_fw_${panel}.bin" ]; then
+            printf "  [PASS] %-48s (NT36532E %s touch firmware)\n" "novatek/yupei/novatek_nt36532_yupei_fw_${panel}.bin" "${panel^^}"
+            has_touch_fw=1
+        fi
+        if [ -f "$dir/thp-cfg/yupei-${panel}-calibration.json" ] && [ -s "$dir/thp-cfg/yupei-${panel}-calibration.json" ]; then
+            printf "  [PASS] %-48s (Private %s THP electrode calibration JSON)\n" "thp-cfg/yupei-${panel}-calibration.json" "${panel^^}"
+            has_touch_cal=1
+        fi
+    done
+    if [ "$has_touch_fw" -eq 0 ]; then
+        printf "  [MISSING] %-45s (Need CSOT or BOE NT36532E touch firmware)\n" "novatek/yupei/novatek_nt36532_yupei_fw_{csot,boe}.bin"
+        missing=$((missing + 1))
+    fi
+    if [ "$has_touch_cal" -eq 0 ]; then
+        printf "  [MISSING] %-45s (Need CSOT or BOE THP calibration JSON)\n" "thp-cfg/yupei-{csot,boe}-calibration.json"
+        missing=$((missing + 1))
+    fi
     check_file "nanosic/yupei/MCU_Upgrade.bin" "Nanosic WN8030 keyboard MCU firmware"
     check_file "si-in/yupei/sipa.bin" "SI-IN SIA9187 quad-amp firmware"
 

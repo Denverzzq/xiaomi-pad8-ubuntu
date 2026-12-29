@@ -136,6 +136,12 @@ else
         printf '%s\n' "$PATCH_SIG" > "$PATCH_STAMP"
     else
         echo "Using existing kernel checkout at $KERNEL_SRC (HEAD=$(git -C "$KERNEL_SRC" rev-parse --short HEAD))."
+        KERNEL_GIT_DIR="$(git -C "$KERNEL_SRC" rev-parse --absolute-git-dir)"
+        if [ -d "$KERNEL_GIT_DIR/rebase-apply" ]; then
+            echo "Detected interrupted git am session in $KERNEL_SRC — aborting before re-applying patches..."
+            git -C "$KERNEL_SRC" am --abort
+            rm -f "$PATCH_STAMP"
+        fi
         CUR_SIG="$(cat "$PATCH_STAMP" 2>/dev/null || true)"
         if [ "$CUR_SIG" != "$PATCH_SIG" ]; then
             if [ -n "$(git -C "$KERNEL_SRC" status --porcelain --untracked-files=no)" ]; then
@@ -143,7 +149,6 @@ else
                 exit 1
             fi
             echo "Patch series updated or incomplete — re-applying all ${#PATCH_LIST[@]} patches onto $UPSTREAM_KERNEL_BASE..."
-            git -C "$KERNEL_SRC" am --abort 2>/dev/null || true
             git -C "$KERNEL_SRC" checkout -B yupei-mainline "$UPSTREAM_KERNEL_BASE"
             git -C "$KERNEL_SRC" -c user.name="yupei-builder" -c user.email="builder@localhost" \
                 am "${PATCH_LIST[@]}"

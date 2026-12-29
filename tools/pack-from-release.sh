@@ -97,31 +97,72 @@ if [ -f "$RELEASE_DIR/SHA256SUMS.assets" ]; then
     (cd "$RELEASE_DIR" && sha256sum -c SHA256SUMS.assets)
 fi
 
-pick_latest_archive() {
-    local label="$1"
-    shift
-    local matches=("$@")
-    if [ "${#matches[@]}" -eq 0 ]; then
-        echo "ERROR: Missing $label in $RELEASE_DIR" >&2
-        exit 1
-    fi
-    local chosen
-    chosen="$(printf '%s\n' "${matches[@]}" | sort -V | tail -n 1)"
-    if [ "${#matches[@]}" -gt 1 ]; then
-        echo "Note: multiple $label archives found in $RELEASE_DIR; selecting newest: $(basename "$chosen")" >&2
-    fi
-    printf '%s\n' "$chosen"
+resolve_release_archives() {
+    python3 - "$RELEASE_DIR" <<'PYEOF'
+import fnmatch
+import re
+import sys
+from pathlib import Path
+
+rel_dir = Path(sys.argv[1])
+manifest = rel_dir / "SHA256SUMS.assets"
+patterns = [
+    ("kernel", "yupei-ubuntu-*-kernel-modules.tar.gz"),
+    ("mesa", "yupei-ubuntu-*-mesa-*-arm64.tar.gz"),
+    ("userspace", "yupei-ubuntu-*-userspace-tools.tar.gz"),
+]
+
+def ver_key(path: Path):
+    m = re.match(
+        r"^yupei-ubuntu-v?(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z.-]+))?-(?:kernel-modules|mesa-|userspace-tools)",
+        path.name,
+    )
+    if not m:
+        return (0, 0, 0, 0, "", path.name)
+    major, minor, patch = int(m.group(1)), int(m.group(2)), int(m.group(3))
+    pre = m.group(4)
+    # Final releases (pre is None -> 1) always sort AFTER pre-releases (0)
+    is_final = 1 if pre is None else 0
+    return (major, minor, patch, is_final, pre or "", path.name)
+
+if manifest.is_file():
+    listed = []
+    for raw in manifest.read_text(encoding="utf-8").splitlines():
+        line = raw.strip()
+        if not line or line.startswith("#"):
+            continue
+        parts = line.split(None, 1)
+        if len(parts) == 2:
+            name = parts[1].lstrip("*").strip()
+            listed.append(rel_dir / name)
+    candidates = listed
+    source_desc = "SHA256SUMS.assets"
+else:
+    candidates = sorted(p for p in rel_dir.iterdir() if p.is_file())
+    source_desc = str(rel_dir)
+
+chosen = []
+for label, pat in patterns:
+    matches = [p for p in candidates if fnmatch.fnmatch(p.name, pat) and p.is_file()]
+    if not matches:
+        sys.stderr.write(f"ERROR: Missing {pat} in {source_desc}\n")
+        sys.exit(1)
+    matches.sort(key=ver_key)
+    pick = matches[-1]
+    if len(matches) > 1:
+        sys.stderr.write(f"Note: multiple {pat} archives found in {source_desc}; selecting newest: {pick.name}\n")
+    chosen.append(str(pick))
+
+for item in chosen:
+    print(item)
+PYEOF
 }
 
-shopt -s nullglob
-KERNEL_TGZ_LIST=("$RELEASE_DIR"/yupei-ubuntu-*-kernel-modules.tar.gz)
-MESA_TGZ_LIST=("$RELEASE_DIR"/yupei-ubuntu-*-mesa-*-arm64.tar.gz)
-USERSPACE_TGZ_LIST=("$RELEASE_DIR"/yupei-ubuntu-*-userspace-tools.tar.gz)
-shopt -u nullglob
-
-KERNEL_TGZ="$(pick_latest_archive "yupei-ubuntu-*-kernel-modules.tar.gz" "${KERNEL_TGZ_LIST[@]}")"
-MESA_TGZ="$(pick_latest_archive "yupei-ubuntu-*-mesa-*-arm64.tar.gz" "${MESA_TGZ_LIST[@]}")"
-USERSPACE_TGZ="$(pick_latest_archive "yupei-ubuntu-*-userspace-tools.tar.gz" "${USERSPACE_TGZ_LIST[@]}")"
+RESOLVED_OUT="$(resolve_release_archives)"
+mapfile -t RESOLVED_ARCHIVES <<< "$RESOLVED_OUT"
+KERNEL_TGZ="${RESOLVED_ARCHIVES[0]}"
+MESA_TGZ="${RESOLVED_ARCHIVES[1]}"
+USERSPACE_TGZ="${RESOLVED_ARCHIVES[2]}"
 
 STAGE_DIR="$WORKDIR/release-unpacked"
 rm -rf "$STAGE_DIR"
@@ -137,13 +178,15 @@ HOST_TOOLS="$STAGE_DIR/userspace/host-tools"
 [ -z "$UFDT_APPLY" ] && [ -x "$HOST_TOOLS/ufdt_apply_overlay" ] && UFDT_APPLY="$HOST_TOOLS/ufdt_apply_overlay"
 [ -z "$BUSYBOX_ARM64" ] && [ -x "$HOST_TOOLS/busybox-aarch64" ] && BUSYBOX_ARM64="$HOST_TOOLS/busybox-aarch64"
 
-# Ensure private THP calibration JSON is generated from the user's extracted INI if missing
-THP_INI="$FIRMWARE_DIR/thp-cfg/yupei_nova_csot_thp_config.ini"
-THP_JSON="$FIRMWARE_DIR/thp-cfg/yupei-csot-calibration.json"
-if [ ! -f "$THP_JSON" ] && [ -f "$THP_INI" ] && [ -f "$HOST_TOOLS/extract-thp-calibration.py" ]; then
-    echo "Generating private $THP_JSON from user-extracted stock INI..."
-    python3 "$HOST_TOOLS/extract-thp-calibration.py" --input "$THP_INI" --output "$THP_JSON"
-fi
+# Ensure private THP calibration JSON(s) are generated from user-extracted stock INI(s) (CSOT / BOE)
+for panel in csot boe; do
+    THP_INI="$FIRMWARE_DIR/thp-cfg/yupei_nova_${panel}_thp_config.ini"
+    THP_JSON="$FIRMWARE_DIR/thp-cfg/yupei-${panel}-calibration.json"
+    if [ ! -f "$THP_JSON" ] && [ -f "$THP_INI" ] && [ -f "$HOST_TOOLS/extract-thp-calibration.py" ]; then
+        echo "Generating private $THP_JSON from user-extracted stock ${panel^^} INI..."
+        python3 "$HOST_TOOLS/extract-thp-calibration.py" --input "$THP_INI" --output "$THP_JSON"
+    fi
+done
 
 echo "=== [3/4] Isolating your stock DTBO & signing boot/init_boot/vendor_boot locally ==="
 BOOT_ARGS=(

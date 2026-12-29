@@ -351,14 +351,25 @@ for d in client.conf.d pipewire-pulse.conf.d pipewire.conf.d; do
     $SUDO install -o 0 -g 0 -m 0644 "$REPO_ROOT/audio/pipewire-4ch-upmix.conf" "$ROOTFS/etc/pipewire/$d/50-yupei-4ch-upmix.conf"
 done
 
-# NT36532E THP Touch Service
+# NT36532E THP Touch Service (supports both CSOT and BOE panels)
 $SUDO install -o 0 -g 0 -m 0755 "$THP_OUT" "$ROOTFS/usr/local/libexec/piano/yupei-thp-finger"
-$SUDO install -o 0 -g 0 -m 0600 "$FIRMWARE_DIR/thp-cfg/yupei-csot-calibration.json" "$ROOTFS/usr/local/libexec/piano/yupei-csot-calibration.json"
+THP_CALIB_INSTALLED=0
+for panel in csot boe; do
+    if [ -f "$FIRMWARE_DIR/thp-cfg/yupei-${panel}-calibration.json" ]; then
+        $SUDO install -o 0 -g 0 -m 0600 \
+            "$FIRMWARE_DIR/thp-cfg/yupei-${panel}-calibration.json" \
+            "$ROOTFS/usr/local/libexec/piano/yupei-${panel}-calibration.json"
+        THP_CALIB_INSTALLED=1
+    fi
+done
+if [ "$THP_CALIB_INSTALLED" -eq 0 ]; then
+    echo "ERROR: Missing THP calibration JSON (expected yupei-csot-calibration.json or yupei-boe-calibration.json in $FIRMWARE_DIR/thp-cfg/)" >&2
+    exit 1
+fi
 
 cat << 'THPWRAPEOF' | $SUDO tee "$ROOTFS/usr/local/libexec/piano/yupei-thp-wrapper" >/dev/null
 #!/bin/sh
 set -eu
-CALIB="/usr/local/libexec/piano/yupei-csot-calibration.json"
 BIN="/usr/local/libexec/piano/yupei-thp-finger"
 DEV=""
 i=0
@@ -377,7 +388,21 @@ if [ -z "$DEV" ]; then
     echo "yupei-thp-wrapper: timed out waiting for /dev/nvt-thp-* after 20s" >&2
     exit 1
 fi
-echo "yupei-thp-wrapper: starting NT36532E THP daemon on $DEV" >&2
+VENDOR="$(cat "/sys/class/misc/$(basename "$DEV")/device/panel_vendor" 2>/dev/null || true)"
+CALIB=""
+if [ "$VENDOR" = "boe" ] && [ -f "/usr/local/libexec/piano/yupei-boe-calibration.json" ]; then
+    CALIB="/usr/local/libexec/piano/yupei-boe-calibration.json"
+elif [ "$VENDOR" = "csot" ] && [ -f "/usr/local/libexec/piano/yupei-csot-calibration.json" ]; then
+    CALIB="/usr/local/libexec/piano/yupei-csot-calibration.json"
+elif [ -f "/usr/local/libexec/piano/yupei-csot-calibration.json" ]; then
+    CALIB="/usr/local/libexec/piano/yupei-csot-calibration.json"
+elif [ -f "/usr/local/libexec/piano/yupei-boe-calibration.json" ]; then
+    CALIB="/usr/local/libexec/piano/yupei-boe-calibration.json"
+else
+    echo "yupei-thp-wrapper: no THP calibration JSON found in /usr/local/libexec/piano/" >&2
+    exit 1
+fi
+echo "yupei-thp-wrapper: starting NT36532E THP daemon on $DEV (panel=${VENDOR:-unknown}, calib=$CALIB)" >&2
 exec "$BIN" "$CALIB" "$DEV"
 THPWRAPEOF
 $SUDO chmod 0755 "$ROOTFS/usr/local/libexec/piano/yupei-thp-wrapper"
@@ -415,7 +440,7 @@ $SUDO install -o 0 -g 0 -m 0755 "$REPO_ROOT/userspace/scripts/yupei-status" "$RO
 # ADSP SSC Sensors (.debs + optional open-source hexagonrpcd overlay + user-extracted configs)
 if [ -n "$PREBUILT_USERSPACE_DIR" ] && [ -d "$PREBUILT_USERSPACE_DIR/hexagonrpcd-oss" ]; then
     echo "  Installing open-source hexagonrpcd overlay..."
-    $SUDO cp -r --no-preserve=ownership "$PREBUILT_USERSPACE_DIR/hexagonrpcd-oss/." "$ROOTFS/"
+    $SUDO cp -a --no-preserve=ownership "$PREBUILT_USERSPACE_DIR/hexagonrpcd-oss/." "$ROOTFS/"
 fi
 shopt -s nullglob
 for deb in "$SENSORS_RT"/*.deb "$SENSORS_DEBS"/yupei-sensors_*.deb "$SENSORS_DEBS"/yupei-iio-sensor-proxy_*.deb; do
