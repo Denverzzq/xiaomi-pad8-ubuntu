@@ -9,11 +9,15 @@
 #include <array>
 #include <cerrno>
 #include <csignal>
+#include <cstdint>
 #include <cstdlib>
 #include <cstring>
 #include <fcntl.h>
 #include <iostream>
 #include <poll.h>
+#include <span>
+#include <stdexcept>
+#include <string>
 #include <sys/stat.h>
 #include <system_error>
 #include <time.h>
@@ -39,8 +43,9 @@ int main(int argc, char **argv) {
     int fd = -1;
     try {
         int max_seconds = (argc >= 4) ? std::stoi(argv[3]) : 0;
-        const bool debug_log = (std::getenv("YUPEI_THP_DEBUG") != nullptr &&
-                                std::strcmp(std::getenv("YUPEI_THP_DEBUG"), "0") != 0);
+        const char *debug_env = std::getenv("YUPEI_THP_DEBUG");
+        const bool debug_log = (debug_env != nullptr && debug_env[0] != '\0' &&
+                                std::strcmp(debug_env, "0") != 0);
         const auto file = nvt::readCalibrationFile(argv[1]);
         const auto &calibration = file.calibration;
         const auto panel_identity = nvt::readPanelVendor(argv[2]);
@@ -93,18 +98,22 @@ int main(int argc, char **argv) {
             }
             if (pfd.revents & (POLLERR | POLLHUP | POLLNVAL))
                 throw std::runtime_error("THP stream failed or removed");
-            const uint64_t rx_ns = bootTimeNs();
             if (pfd.revents & POLLIN) {
                 const ssize_t n = read(fd, bytes.data(), bytes.size());
-                if (n < 0 && (errno == EAGAIN || errno == EINTR)) continue;
-                if (n < 0) throw std::system_error(errno, std::generic_category(), "read THP stream");
-                if (n == 0) break;
-                last_rx_ns = rx_ns;
-                reader.feed(std::span(bytes.data(), n), [&](const auto &record) {
-                    pipeline.feed(record, rx_ns);
-                });
+                if (n < 0) {
+                    if (errno != EAGAIN && errno != EINTR)
+                        throw std::system_error(errno, std::generic_category(), "read THP stream");
+                } else if (n == 0) {
+                    break;
+                } else {
+                    const uint64_t rx_ns = bootTimeNs();
+                    last_rx_ns = rx_ns;
+                    reader.feed(std::span(bytes.data(), n), [&](const auto &record) {
+                        pipeline.feed(record, rx_ns);
+                    });
+                }
             }
-            pipeline.expire(rx_ns);
+            pipeline.expire(bootTimeNs());
         }
         pipeline.reset();
         const auto &s = pipeline.stats;
