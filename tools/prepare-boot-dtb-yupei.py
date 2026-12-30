@@ -47,6 +47,8 @@ def main():
     parser.add_argument('--stock-overlay', type=Path, required=True)
     parser.add_argument('--ufdt', type=Path, required=True)
     parser.add_argument('--output', type=Path, required=True)
+    parser.add_argument('--allow-ufs-disabled', action='store_true',
+                        help='Allow a RAM-safe DTB with UFS disabled (unsafe for persistent Skyward boot)')
     args = parser.parse_args()
     out = args.output.resolve()
     out.mkdir(parents=True, exist_ok=False)
@@ -57,6 +59,18 @@ def main():
         parser.error('Expected a plain, non-overlay mainline DTB')
     if mainline.getprop(0, 'compatible').as_stringlist()[0] != 'xiaomi,yupei':
         parser.error('Expected the yupei board DTB (compatible[0] == "xiaomi,yupei")')
+    if not args.allow_ufs_disabled:
+        for ufs_node in ('/soc@0/phy@1d80000', '/soc@0/ufs@1d84000'):
+            props = original.get(ufs_node)
+            if props is None:
+                parser.error(f'Persistent DTB is missing required UFS node {ufs_node}')
+            status = props.get('status', b'okay\0').rstrip(b'\0').decode('ascii', errors='replace')
+            if status != 'okay':
+                parser.error(
+                    f'Refusing to package persistent boot DTB: {ufs_node} has status="{status}" '
+                    '(expected "okay"). Make sure you are using sm8735-xiaomi-yupei-persistent.dtb, '
+                    'not the RAM-safe sm8735-xiaomi-yupei.dtb.'
+                )
 
     overlay = libfdt.Fdt(args.stock_overlay.read_bytes())
     fixups = properties(overlay, overlay.path_offset('/__fixups__'))
