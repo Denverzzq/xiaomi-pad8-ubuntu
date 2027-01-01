@@ -243,7 +243,7 @@ $SUDO mkdir -p \
     "$ROOTFS/etc/systemd/system/multi-user.target.wants" \
     "$ROOTFS/etc/systemd/system/local-fs.target.wants" \
     "$ROOTFS/usr/lib/systemd/system" \
-    "$ROOTFS/var/lib/yupei/sensors/registry" \
+    "$ROOTFS/var/lib/yupei/sensors" \
     "$ROOTFS/tmp/.X11-unix"
 
 $SUDO chmod 1777 "$ROOTFS/tmp/.X11-unix"
@@ -463,6 +463,9 @@ if [ -d "$FIRMWARE_DIR/sensors/vendor_etc_sensors" ]; then
     $SUDO mkdir -p "$ROOTFS/usr/share/yupei/sensors/vendor"
     $SUDO cp -a "$FIRMWARE_DIR/sensors/vendor_etc_sensors/." "$ROOTFS/usr/share/yupei/sensors/vendor/"
 fi
+# Always provide the pristine stock-default seed directory expected by sensors-prepare
+# (required for non-root --from-fastboot-rom builds and post-quarantine self-healing).
+$SUDO mkdir -p "$ROOTFS/usr/share/yupei/sensors/registry/registry"
 if [ -d "$ROOTFS/usr/share/yupei" ]; then
     $SUDO chown -R 0:0 "$ROOTFS/usr/share/yupei"
 fi
@@ -474,11 +477,18 @@ if [ -f "$ROOTFS/usr/lib/systemd/system/iio-sensor-proxy.service" ]; then
     $SUDO ln -sf /usr/lib/systemd/system/iio-sensor-proxy.service \
         "$ROOTFS/etc/systemd/system/multi-user.target.wants/iio-sensor-proxy.service"
 fi
-if [ -d "$FIRMWARE_DIR/sensors/persist_sensors_registry" ]; then
-    $SUDO cp -a "$FIRMWARE_DIR/sensors/persist_sensors_registry/." "$ROOTFS/var/lib/yupei/sensors/registry/"
+# Only pre-populate /var/lib/yupei/sensors/registry when a complete persist registry tree
+# (with its registry/ subdir) exists; otherwise leave it absent so sensors-prepare seeds
+# stock-default-calibration cleanly on first boot.
+if [ -d "$FIRMWARE_DIR/sensors/persist_sensors_registry/registry" ]; then
+    $SUDO mkdir -p "$ROOTFS/var/lib/yupei/sensors/registry"
+    $SUDO cp -a --no-preserve=ownership "$FIRMWARE_DIR/sensors/persist_sensors_registry/." "$ROOTFS/var/lib/yupei/sensors/registry/"
+    $SUDO chmod 0700 "$ROOTFS/var/lib/yupei/sensors/registry"
+else
+    $SUDO rm -rf "$ROOTFS/var/lib/yupei/sensors/registry"
 fi
 $SUDO chown -R root:root "$ROOTFS/var/lib/yupei"
-$SUDO chmod 0700 "$ROOTFS/var/lib/yupei/sensors" "$ROOTFS/var/lib/yupei/sensors/registry"
+$SUDO chmod 0700 "$ROOTFS/var/lib/yupei/sensors"
 
 echo "=== [5/7] Configuring System, First-Boot Wizard, Resize, Switcher, and Polish ==="
 printf 'xiaomipad-8\n' | $SUDO tee "$ROOTFS/etc/hostname" >/dev/null
