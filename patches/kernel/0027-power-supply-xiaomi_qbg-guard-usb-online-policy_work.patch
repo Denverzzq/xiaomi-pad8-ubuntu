@@ -1,0 +1,41 @@
+From f437bd643dc9b2883b962982ceaf13cdb02cd4e3 Mon Sep 17 00:00:00 2001
+From: yupei-dev <yupei-dev@localhost>
+Date: Fri, 1 Jan 2027 23:34:43 +0800
+Subject: [PATCH] power: supply: xiaomi_qbg: guard usb online policy_work
+ re-arm during suspend/remove
+
+Prevent xiaomi_qbg_usb_get_property() (POWER_SUPPLY_PROP_ONLINE) from
+re-arming policy_work while xq->suspending or xq->removing is set, closing
+the race window between cancel_delayed_work_sync() and WRITE_ONCE(xq->sleeping,
+true) in xiaomi_qbg_prepare() and xiaomi_qbg_teardown(). Also drain any
+in-flight re-arm once more at the end of xiaomi_qbg_prepare().
+---
+ drivers/power/supply/xiaomi_qbg.c | 5 ++++-
+ 1 file changed, 4 insertions(+), 1 deletion(-)
+
+diff --git a/drivers/power/supply/xiaomi_qbg.c b/drivers/power/supply/xiaomi_qbg.c
+index 817acb418..9cc6c9e85 100644
+--- a/drivers/power/supply/xiaomi_qbg.c
++++ b/drivers/power/supply/xiaomi_qbg.c
+@@ -1553,7 +1553,9 @@ static int xiaomi_qbg_usb_get_property(struct power_supply *psy,
+ 			return ret;
+ 		val->intval = !!raw;
+ 		/* Zero-overhead safety net if a plug-in notify was ever missed */
+-		if (val->intval && !READ_ONCE(xq->last_online) && !READ_ONCE(xq->sleeping))
++		if (val->intval && !READ_ONCE(xq->last_online) &&
++		    !READ_ONCE(xq->sleeping) && !READ_ONCE(xq->suspending) &&
++		    !READ_ONCE(xq->removing))
+ 			mod_delayed_work(system_dfl_wq, &xq->policy_work, msecs_to_jiffies(200));
+ 		return 0;
+ 	case POWER_SUPPLY_PROP_VOLTAGE_NOW:
+@@ -1730,6 +1732,7 @@ static int xiaomi_qbg_prepare(struct device *dev)
+ 	xiaomi_qbg_stop_fast_charge(xq, false, "suspend");
+ 	WRITE_ONCE(xq->sleeping, true);
+ 	mutex_unlock(&xq->policy_lock);
++	cancel_delayed_work_sync(&xq->policy_work);
+ 	return 0;
+ }
+ 
+-- 
+2.43.0
+
