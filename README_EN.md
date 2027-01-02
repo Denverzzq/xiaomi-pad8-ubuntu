@@ -44,7 +44,7 @@ xiaomi-pad8-ubuntu/
 ├── configs/
 │   └── yupei-persistent.config      # Persistent kernel config fragment for SM8735P
 ├── patches/
-│   ├── kernel/0001..0032-*.patch    # 32 clean commits on top of yzddmr6/linux-sm8750 @ e87020348
+│   ├── kernel/0001..0033-*.patch    # 33 clean commits on top of yzddmr6/linux-sm8750 @ e87020348
 │   ├── mesa/0001-yupei-adreno825.patch
 │   └── skyward/                     # Skyward AVB footer preservation patch & devices/yupei.toml
 ├── audio/                           # ALSA AudioReach topology source (Xiaomi-Pad-8.m4), UCM2 & PipeWire 4ch config
@@ -56,7 +56,7 @@ xiaomi-pad8-ubuntu/
 │   └── scripts/                     # yupei-switch-os, yupei-status, yupei-bt-address
 ├── tools/
 │   ├── extract-firmware.sh          # Extracts proprietary firmware & stock DTBO from your device/ROM
-│   ├── build-kernel.sh              # Clones kernel, applies 32 patches, builds & AVB-signs boot/init_boot/vendor_boot
+│   ├── build-kernel.sh              # Clones kernel, applies 33 patches, builds & AVB-signs boot/init_boot/vendor_boot
 │   ├── build-mesa.sh                # Cross-builds LLVM-free Mesa 26.2.6 for Adreno 825
 │   ├── build-ubuntu-skyward.sh      # Assembles Ubuntu 26.04 ARM64 rootfs & Skyward flashable ZIP
 │   ├── prepare-boot-dtb-yupei.py    # Offline DTBO isolation & Gunyah arch_timer exporter
@@ -108,7 +108,7 @@ You also need AOSP `mkbootimg.py`, `avbtool.py`, `ufdt_apply_overlay` (from `lib
 
 ### Step 2: Build Kernel & AVB-Signed Boot Images
 
-Clones `yzddmr6/linux-sm8750` at `e87020348`, applies all 32 patches cleanly via `git am`, builds `Image` + DTB + modules, runs DTBO isolation, auto-generates a local 4096-bit RSA key at `./work/keys/avb-signing.pem`, and produces AVB-signed Boot Image v4 `boot.img`, `init_boot.img`, and `vendor_boot.img`:
+Clones `yzddmr6/linux-sm8750` at `e87020348`, applies all 33 patches cleanly via `git am`, builds `Image` + DTB + modules, runs DTBO isolation, auto-generates a local 4096-bit RSA key at `./work/keys/avb-signing.pem`, and produces AVB-signed Boot Image v4 `boot.img`, `init_boot.img`, and `vendor_boot.img`:
 
 ```bash
 ./tools/build-kernel.sh --workdir ./work --firmware-dir ./work/firmware

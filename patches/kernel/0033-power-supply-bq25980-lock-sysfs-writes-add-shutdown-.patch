@@ -1,0 +1,162 @@
+From b382a248fdc833fe9a91bb143614e221eace1aaf Mon Sep 17 00:00:00 2001
+From: yupei-dev <yupei-dev@localhost>
+Date: Sat, 2 Jan 2027 17:05:00 +0800
+Subject: [PATCH] power: supply: bq25980: lock sysfs writes, add shutdown
+ handler, and guard bypass sc_ilim_alm
+
+1. Serialize bq25980_set_charger_property() with bq->lock, reject writes while bq->suspended is set, and block sysfs re-enable while fault_latched is active.
+
+2. Set bq->suspended = true under bq->lock before cancelling wdt_work in both suspend and teardown, add an idempotent bq25980_teardown() shared by .remove and a new .shutdown callback so WDT, IRQ, and the charge pump are cleanly stopped on reboot/poweroff.
+
+3. Guard the SC BUSOCP_ALM clamp in bq25980_set_input_curr_lim() with !bq->state.bypass to match bq25980_set_input_volt_lim().
+---
+ drivers/power/supply/bq25980_charger.c | 58 ++++++++++++++++----------
+ 1 file changed, 37 insertions(+), 21 deletions(-)
+
+diff --git a/drivers/power/supply/bq25980_charger.c b/drivers/power/supply/bq25980_charger.c
+index 1583e1969..c31e4754b 100644
+--- a/drivers/power/supply/bq25980_charger.c
++++ b/drivers/power/supply/bq25980_charger.c
+@@ -353,7 +353,7 @@ static int bq25980_set_input_curr_lim(struct bq25980_device *bq, int busocp)
+ 	if (ret)
+ 		return ret;
+ 
+-	if (bq->init_data.sc_ilim_alm >= BQ25980_BUSOCP_OFFSET_uA) {
++	if (!bq->state.bypass && bq->init_data.sc_ilim_alm >= BQ25980_BUSOCP_OFFSET_uA) {
+ 		unsigned int alm = min_t(unsigned int, bq->init_data.sc_ilim_alm, busocp);
+ 		busocp_reg_code = (alm - BQ25980_BUSOCP_OFFSET_uA) / BQ25980_BUSOCP_STEP_uA;
+ 	}
+@@ -738,47 +738,47 @@ static int bq25980_set_charger_property(struct power_supply *psy,
+ 	struct bq25980_device *bq = power_supply_get_drvdata(psy);
+ 	int ret = -EINVAL;
+ 
++	mutex_lock(&bq->lock);
++	if (bq->suspended) {
++		mutex_unlock(&bq->lock);
++		return -EBUSY;
++	}
++
+ 	switch (prop) {
+ 	case POWER_SUPPLY_PROP_INPUT_CURRENT_LIMIT:
+ 		ret = bq25980_set_input_curr_lim(bq, val->intval);
+-		if (ret)
+-			return ret;
+ 		break;
+ 
+ 	case POWER_SUPPLY_PROP_INPUT_VOLTAGE_LIMIT:
+ 		ret = bq25980_set_input_volt_lim(bq, val->intval);
+-		if (ret)
+-			return ret;
+ 		break;
+ 
+ 	case POWER_SUPPLY_PROP_CHARGE_TYPE:
+ 		ret = bq25980_set_bypass(bq, val->intval);
+-		if (ret)
+-			return ret;
+ 		break;
+ 
+ 	case POWER_SUPPLY_PROP_STATUS:
++		if (val->intval && bq->fault_latched) {
++			ret = -EPERM;
++			break;
++		}
+ 		ret = bq25980_set_chg_en(bq, val->intval);
+-		if (ret)
+-			return ret;
+ 		break;
+ 
+ 	case POWER_SUPPLY_PROP_CONSTANT_CHARGE_CURRENT:
+ 		ret = bq25980_set_const_charge_curr(bq, val->intval);
+-		if (ret)
+-			return ret;
+ 		break;
+ 
+ 	case POWER_SUPPLY_PROP_CONSTANT_CHARGE_VOLTAGE:
+ 		ret = bq25980_set_const_charge_volt(bq, val->intval);
+-		if (ret)
+-			return ret;
+ 		break;
+ 
+ 	default:
+-		return -EINVAL;
++		ret = -EINVAL;
++		break;
+ 	}
+ 
++	mutex_unlock(&bq->lock);
+ 	return ret;
+ }
+ 
+@@ -1729,13 +1729,13 @@ static int bq25980_suspend(struct device *dev)
+ 
+ 	if (bq->client->irq)
+ 		disable_irq(bq->client->irq);
+-	cancel_delayed_work_sync(&bq->wdt_work);
+ 	mutex_lock(&bq->lock);
++	WRITE_ONCE(bq->suspended, true);
+ 	/* Mandatory safety rule: always turn OFF charge pump before s2idle */
+ 	bq25980_set_chg_en(bq, false);
+ 	bq25980_set_wdt_locked(bq, false);
+-	WRITE_ONCE(bq->suspended, true);
+ 	mutex_unlock(&bq->lock);
++	cancel_delayed_work_sync(&bq->wdt_work);
+ 	return 0;
+ }
+ 
+@@ -1761,12 +1761,15 @@ static int bq25980_resume(struct device *dev)
+ 
+ static DEFINE_SIMPLE_DEV_PM_OPS(bq25980_pm_ops, bq25980_suspend, bq25980_resume);
+ 
+-static void bq25980_remove(struct i2c_client *client)
++static void bq25980_teardown(struct bq25980_device *bq)
+ {
+-	struct bq25980_device *bq = i2c_get_clientdata(client);
+ 	bool wait_cp = false;
+ 
+ 	mutex_lock(&bq25960_cp_list_lock);
++	if (bq->cp_removing) {
++		mutex_unlock(&bq25960_cp_list_lock);
++		return;
++	}
+ 	bq->cp_removing = true;
+ 	if (bq25960_default_cp == bq)
+ 		bq25960_default_cp = NULL;
+@@ -1777,12 +1780,24 @@ static void bq25980_remove(struct i2c_client *client)
+ 	if (wait_cp)
+ 		wait_for_completion(&bq->cp_released);
+ 
+-	if (client->irq)
+-		disable_irq(client->irq);
+-	cancel_delayed_work_sync(&bq->wdt_work);
++	if (bq->client->irq)
++		disable_irq(bq->client->irq);
+ 	mutex_lock(&bq->lock);
++	WRITE_ONCE(bq->suspended, true);
+ 	bq25980_set_chg_en(bq, false);
++	bq25980_set_wdt_locked(bq, false);
+ 	mutex_unlock(&bq->lock);
++	cancel_delayed_work_sync(&bq->wdt_work);
++}
++
++static void bq25980_remove(struct i2c_client *client)
++{
++	bq25980_teardown(i2c_get_clientdata(client));
++}
++
++static void bq25980_shutdown(struct i2c_client *client)
++{
++	bq25980_teardown(i2c_get_clientdata(client));
+ }
+ 
+ static int bq25980_probe(struct i2c_client *client)
+@@ -1899,6 +1914,7 @@ static struct i2c_driver bq25980_driver = {
+ 	},
+ 	.probe = bq25980_probe,
+ 	.remove = bq25980_remove,
++	.shutdown = bq25980_shutdown,
+ 	.id_table = bq25980_i2c_ids,
+ };
+ module_i2c_driver(bq25980_driver);
+-- 
+2.43.0
+
