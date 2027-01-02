@@ -1,0 +1,286 @@
+From c19da64dabe936ca50b93c51f7da5b60275ffd58 Mon Sep 17 00:00:00 2001
+From: yupei-dev <yupei-dev@localhost>
+Date: Sat, 2 Jan 2027 12:06:22 +0800
+Subject: [PATCH] power: supply: xiaomi_qbg: fail-closed on temp read error and
+ serialize work scheduling
+
+1. In xiaomi_qbg_policy_eval_locked(), stop fabricating 25.0 C when QBG_PROP_TEMP fails. Instead, fail closed by stopping active PPS/HV-PD fast charging (without incrementing cp_fail_count) and falling back to 5V Buck until temperature reads succeed again.
+
+2. Introduce a leaf spinlock (work_lock) protecting removing/suspending/sleeping transitions together with all init_work and policy_work scheduling sites, and move bat_set_property()/complete() policy_work rescheduling inside policy_lock so prepare()/teardown() cannot race with lockless work re-arming.
+---
+ drivers/power/supply/xiaomi_qbg.c | 117 +++++++++++++++++++++++-------
+ 1 file changed, 89 insertions(+), 28 deletions(-)
+
+diff --git a/drivers/power/supply/xiaomi_qbg.c b/drivers/power/supply/xiaomi_qbg.c
+index 9cc6c9e85..658e18f92 100644
+--- a/drivers/power/supply/xiaomi_qbg.c
++++ b/drivers/power/supply/xiaomi_qbg.c
+@@ -218,6 +218,7 @@ struct xiaomi_qbg {
+ 	struct wakeup_source *fastchg_ws;
+ 
+ 	struct mutex policy_lock;
++	spinlock_t work_lock;
+ 	int start_threshold;
+ 	int end_threshold;
+ 	enum power_supply_charge_behaviour charge_behaviour;
+@@ -263,6 +264,44 @@ static u32 xiaomi_qbg_pps_word(u32 mv, u32 ma)
+ 	return ((mv / 20) << 16) | (ma / 50);
+ }
+ 
++static void xiaomi_qbg_schedule_init_work(struct xiaomi_qbg *xq)
++{
++	unsigned long flags;
++
++	spin_lock_irqsave(&xq->work_lock, flags);
++	if (!xq->suspending && !xq->removing)
++		schedule_work(&xq->init_work);
++	spin_unlock_irqrestore(&xq->work_lock, flags);
++}
++
++static bool xiaomi_qbg_mod_policy_work(struct xiaomi_qbg *xq,
++				       unsigned long delay, bool check_sleeping)
++{
++	unsigned long flags;
++	bool scheduled = false;
++
++	spin_lock_irqsave(&xq->work_lock, flags);
++	if (!xq->suspending && !xq->removing &&
++	    (!check_sleeping || !xq->sleeping)) {
++		mod_delayed_work(system_dfl_wq, &xq->policy_work, delay);
++		scheduled = true;
++	}
++	spin_unlock_irqrestore(&xq->work_lock, flags);
++
++	return scheduled;
++}
++
++static void xiaomi_qbg_queue_policy_work(struct xiaomi_qbg *xq,
++					 unsigned long delay)
++{
++	unsigned long flags;
++
++	spin_lock_irqsave(&xq->work_lock, flags);
++	if (!xq->sleeping && !xq->suspending && !xq->removing)
++		queue_delayed_work(system_dfl_wq, &xq->policy_work, delay);
++	spin_unlock_irqrestore(&xq->work_lock, flags);
++}
++
+ static void xiaomi_chan_rx(struct xiaomi_glink_chan *ch, const void *data, size_t len)
+ {
+ 	const struct pmic_glink_hdr *hdr = data;
+@@ -317,13 +356,13 @@ static void xiaomi_mca_callback(const void *data, size_t len, void *priv)
+ 		    id == MCA_NOTIFY_TYPEC_CHANGE ||
+ 		    id == MCA_NOTIFY_BOOST ||
+ 		    id == MCA_NOTIFY_LPD_STATUS) {
+-			if (!READ_ONCE(xq->suspending)) {
++			if (!READ_ONCE(xq->suspending) && !READ_ONCE(xq->removing)) {
+ 				if (xq->usb_psy)
+ 					power_supply_changed(xq->usb_psy);
+ 				if (xq->bat_psy)
+ 					power_supply_changed(xq->bat_psy);
+-				mod_delayed_work(system_dfl_wq, &xq->policy_work,
+-						 msecs_to_jiffies(200));
++				xiaomi_qbg_mod_policy_work(xq, msecs_to_jiffies(200),
++							   false);
+ 			}
+ 		}
+ 		return;
+@@ -342,8 +381,8 @@ static void xiaomi_qbg_pdr_notify(void *priv, int state)
+ 	xq->qbg.service_up = up;
+ 	spin_unlock_irqrestore(&xq->qbg.rx_lock, flags);
+ 
+-	if (up && !READ_ONCE(xq->suspending) && !READ_ONCE(xq->removing))
+-		schedule_work(&xq->init_work);
++	if (up)
++		xiaomi_qbg_schedule_init_work(xq);
+ }
+ 
+ static void xiaomi_mca_pdr_notify(void *priv, int state)
+@@ -356,8 +395,8 @@ static void xiaomi_mca_pdr_notify(void *priv, int state)
+ 	xq->mca.service_up = up;
+ 	spin_unlock_irqrestore(&xq->mca.rx_lock, flags);
+ 
+-	if (up && !READ_ONCE(xq->suspending) && !READ_ONCE(xq->removing))
+-		mod_delayed_work(system_dfl_wq, &xq->policy_work, msecs_to_jiffies(500));
++	if (up)
++		xiaomi_qbg_mod_policy_work(xq, msecs_to_jiffies(500), false);
+ }
+ 
+ /*
+@@ -1073,8 +1112,8 @@ static void xiaomi_qbg_policy_eval_locked(struct xiaomi_qbg *xq)
+ 	u32 soc = 0, vbat_raw = 0, temp_raw = 0, online = 0, real_type = 0, pd_state = 0;
+ 	u32 pd5v_ma = 0, pd9v_ma = 0, pps_min_mv = 0, pps_max_mv = 0, pps_max_ma = 0;
+ 	u32 vbat_mv, icl, fcc;
+-	s32 temp_decic;
+-	bool want_inhibit, is_pd;
++	s32 temp_decic = 0;
++	bool want_inhibit, is_pd, temp_valid;
+ 	int ret;
+ 
+ 	lockdep_assert_held(&xq->policy_lock);
+@@ -1093,9 +1132,8 @@ static void xiaomi_qbg_policy_eval_locked(struct xiaomi_qbg *xq)
+ 	else
+ 		vbat_mv = vbat_raw >= 100000 ? vbat_raw / 1000 : vbat_raw;
+ 
+-	if (xiaomi_chan_read_u32(xq, &xq->qbg, QBG_PROP_TEMP, &temp_raw))
+-		temp_decic = 250;
+-	else
++	temp_valid = !xiaomi_chan_read_u32(xq, &xq->qbg, QBG_PROP_TEMP, &temp_raw);
++	if (temp_valid)
+ 		temp_decic = (s32)temp_raw;
+ 
+ 	if (xiaomi_chan_read_u32(xq, &xq->mca, MCA_PROP_USB_ONLINE, &online))
+@@ -1161,7 +1199,13 @@ static void xiaomi_qbg_policy_eval_locked(struct xiaomi_qbg *xq)
+ 		real_type == MCA_USB_REAL_TYPE_PD_VERIFY;
+ 
+ 	/* 4. Wired PD / PPS negotiation */
+-	if (is_pd) {
++	if (is_pd && !temp_valid) {
++		if (xq->cp_state != QBG_CP_OFF || xq->hv_pd_active)
++			xiaomi_qbg_stop_fast_charge(xq, false, "temp-read-failed");
++		if (xiaomi_qbg_should_log_pps_skip(xq, "temp-read-failed"))
++			dev_warn(xq->dev,
++				 "fast charge skipped: battery temp read failed, falling back to 5V Buck\n");
++	} else if (is_pd) {
+ 		xiaomi_qbg_scan_pdos(xq, real_type, pd_state, &pd5v_ma, &pd9v_ma,
+ 				     &pps_min_mv, &pps_max_mv, &pps_max_ma);
+ 
+@@ -1306,7 +1350,7 @@ static void xiaomi_qbg_policy_work(struct work_struct *work)
+ 	    !READ_ONCE(xq->removing) &&
+ 	    !xiaomi_chan_read_u32(xq, &xq->mca, MCA_PROP_USB_ONLINE, &online) &&
+ 	    online)
+-		queue_delayed_work(system_dfl_wq, &xq->policy_work, interval);
++		xiaomi_qbg_queue_policy_work(xq, interval);
+ }
+ 
+ static int xiaomi_qbg_usb_type(u32 real_type)
+@@ -1477,6 +1521,7 @@ static int xiaomi_qbg_bat_set_property(struct power_supply *psy,
+ 				       const union power_supply_propval *val)
+ {
+ 	struct xiaomi_qbg *xq = power_supply_get_drvdata(psy);
++	bool notify = false;
+ 
+ 	mutex_lock(&xq->policy_lock);
+ 	switch (psp) {
+@@ -1514,14 +1559,14 @@ static int xiaomi_qbg_bat_set_property(struct power_supply *psy,
+ 		return -EINVAL;
+ 	}
+ 
+-	if (!READ_ONCE(xq->suspending) && !READ_ONCE(xq->removing))
++	if (!READ_ONCE(xq->suspending) && !READ_ONCE(xq->removing)) {
+ 		xiaomi_qbg_policy_eval_locked(xq);
++		notify = xiaomi_qbg_mod_policy_work(xq, QBG_POLICY_INTERVAL, false);
++	}
+ 	mutex_unlock(&xq->policy_lock);
+ 
+-	if (!READ_ONCE(xq->suspending) && !READ_ONCE(xq->removing)) {
++	if (notify)
+ 		power_supply_changed(psy);
+-		mod_delayed_work(system_dfl_wq, &xq->policy_work, QBG_POLICY_INTERVAL);
+-	}
+ 	return 0;
+ }
+ 
+@@ -1553,10 +1598,8 @@ static int xiaomi_qbg_usb_get_property(struct power_supply *psy,
+ 			return ret;
+ 		val->intval = !!raw;
+ 		/* Zero-overhead safety net if a plug-in notify was ever missed */
+-		if (val->intval && !READ_ONCE(xq->last_online) &&
+-		    !READ_ONCE(xq->sleeping) && !READ_ONCE(xq->suspending) &&
+-		    !READ_ONCE(xq->removing))
+-			mod_delayed_work(system_dfl_wq, &xq->policy_work, msecs_to_jiffies(200));
++		if (val->intval && !READ_ONCE(xq->last_online))
++			xiaomi_qbg_mod_policy_work(xq, msecs_to_jiffies(200), true);
+ 		return 0;
+ 	case POWER_SUPPLY_PROP_VOLTAGE_NOW:
+ 		ret = xiaomi_chan_read_u32(xq, &xq->mca, MCA_PROP_USB_VOLTAGE_NOW, &raw);
+@@ -1688,7 +1731,7 @@ static void xiaomi_qbg_init_work(struct work_struct *work)
+ 	if (xq->usb_psy)
+ 		power_supply_changed(xq->usb_psy);
+ 
+-	mod_delayed_work(system_dfl_wq, &xq->policy_work, msecs_to_jiffies(500));
++	xiaomi_qbg_mod_policy_work(xq, msecs_to_jiffies(500), false);
+ }
+ 
+ static int xiaomi_qbg_init_chan(struct device *dev, struct xiaomi_glink_chan *ch,
+@@ -1719,47 +1762,64 @@ static void xiaomi_qbg_ws_unregister(void *data)
+ static int xiaomi_qbg_prepare(struct device *dev)
+ {
+ 	struct xiaomi_qbg *xq = dev_get_drvdata(dev);
++	unsigned long flags;
+ 
+ 	/*
+ 	 * Block new work scheduling before cancelling in-flight works, then
+ 	 * tear down PPS / BQ25960 in PM .prepare() while i2c11 and GLINK
+ 	 * are still active.
+ 	 */
++	spin_lock_irqsave(&xq->work_lock, flags);
+ 	WRITE_ONCE(xq->suspending, true);
++	spin_unlock_irqrestore(&xq->work_lock, flags);
++
+ 	cancel_work_sync(&xq->init_work);
+ 	cancel_delayed_work_sync(&xq->policy_work);
++
+ 	mutex_lock(&xq->policy_lock);
+ 	xiaomi_qbg_stop_fast_charge(xq, false, "suspend");
++	spin_lock_irqsave(&xq->work_lock, flags);
+ 	WRITE_ONCE(xq->sleeping, true);
++	spin_unlock_irqrestore(&xq->work_lock, flags);
+ 	mutex_unlock(&xq->policy_lock);
+-	cancel_delayed_work_sync(&xq->policy_work);
+ 	return 0;
+ }
+ 
+ static void xiaomi_qbg_complete(struct device *dev)
+ {
+ 	struct xiaomi_qbg *xq = dev_get_drvdata(dev);
++	unsigned long flags;
+ 
+ 	mutex_lock(&xq->policy_lock);
+-	WRITE_ONCE(xq->sleeping, false);
+-	WRITE_ONCE(xq->suspending, false);
++	spin_lock_irqsave(&xq->work_lock, flags);
++	if (!xq->removing) {
++		WRITE_ONCE(xq->sleeping, false);
++		WRITE_ONCE(xq->suspending, false);
++	}
++	spin_unlock_irqrestore(&xq->work_lock, flags);
+ 	xq->applied_icl_ma = 0;
+ 	xq->applied_fcc_ma = 0;
++	xiaomi_qbg_mod_policy_work(xq, msecs_to_jiffies(500), false);
+ 	mutex_unlock(&xq->policy_lock);
+-	if (!READ_ONCE(xq->removing))
+-		mod_delayed_work(system_dfl_wq, &xq->policy_work, msecs_to_jiffies(500));
+ }
+ 
+ static void xiaomi_qbg_teardown(struct xiaomi_qbg *xq, const char *reason)
+ {
++	unsigned long flags;
++
++	spin_lock_irqsave(&xq->work_lock, flags);
+ 	WRITE_ONCE(xq->removing, true);
+ 	WRITE_ONCE(xq->suspending, true);
++	spin_unlock_irqrestore(&xq->work_lock, flags);
++
+ 	cancel_work_sync(&xq->init_work);
+ 	cancel_delayed_work_sync(&xq->policy_work);
+ 
+ 	mutex_lock(&xq->policy_lock);
+ 	xiaomi_qbg_stop_fast_charge(xq, false, reason);
++	spin_lock_irqsave(&xq->work_lock, flags);
+ 	WRITE_ONCE(xq->sleeping, true);
++	spin_unlock_irqrestore(&xq->work_lock, flags);
+ 	mutex_unlock(&xq->policy_lock);
+ 
+ 	pmic_glink_client_neuter(xq->qbg.client);
+@@ -1831,6 +1891,7 @@ static int xiaomi_qbg_probe(struct auxiliary_device *adev,
+ 	ret = devm_mutex_init(dev, &xq->policy_lock);
+ 	if (ret)
+ 		return ret;
++	spin_lock_init(&xq->work_lock);
+ 
+ 	INIT_WORK(&xq->init_work, xiaomi_qbg_init_work);
+ 	INIT_DELAYED_WORK(&xq->policy_work, xiaomi_qbg_policy_work);
+-- 
+2.43.0
+
