@@ -325,8 +325,12 @@ $SUDO cp -a "$TPLG_BIN" "$FW/qcom/sm8735/Xiaomi-Pad-8-tplg.bin"
 $SUDO chown -R root:root "$FW"
 
 echo "=== [4/7] Installing Mesa 26.2.6, Audio, Touch, Bluetooth, Sensors ==="
+# Remove stock Ubuntu Freedreno Vulkan ICD(s) BEFORE extracting our custom Mesa tarball
+# so we never delete a custom tarball's own Turnip ICD manifest.
+$SUDO rm -f \
+    "$ROOTFS/usr/share/vulkan/icd.d/freedreno_icd.aarch64.json" \
+    "$ROOTFS/usr/share/vulkan/icd.d/freedreno_icd.json"
 $SUDO tar --no-same-owner -xzf "$MESA_TARBALL" -C "$ROOTFS"
-$SUDO rm -f "$ROOTFS/usr/share/vulkan/icd.d/freedreno_icd.aarch64.json"
 # Pin stock Ubuntu Mesa packages to prevent `apt upgrade` from overwriting LLVM-free Mesa 26.2.6
 $SUDO mkdir -p "$ROOTFS/etc/apt/preferences.d"
 cat << 'MESAPINEOF' | $SUDO tee "$ROOTFS/etc/apt/preferences.d/99-yupei-hold-mesa" >/dev/null

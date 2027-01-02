@@ -158,6 +158,7 @@ unset PKG_CONFIG_PATH || true
     -Db_lto=false \
     -Dgallium-drivers=freedreno,softpipe \
     -Dvulkan-drivers=freedreno \
+    -Dvulkan-manifest-per-architecture=false \
     -Dfreedreno-kmds=msm \
     -Dplatforms=wayland,x11 \
     -Degl=enabled \
