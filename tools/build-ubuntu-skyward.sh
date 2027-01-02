@@ -181,13 +181,41 @@ if [ -n "$UBUNTU_ISO" ]; then
     command -v 7z >/dev/null 2>&1 || { echo "ERROR: '7z' (p7zip-full) required to unpack --ubuntu-iso" >&2; exit 1; }
     ISO_LAYERS="$BUILD_DIR/iso-layers"
     mkdir -p "$ISO_LAYERS"
+    ISO_META_FILE="$ISO_LAYERS/.iso-source"
+    ISO_REAL="$(readlink -f "$UBUNTU_ISO" 2>/dev/null || echo "$UBUNTU_ISO")"
+    ISO_SIG="$(stat -c '%s:%Y' "$UBUNTU_ISO" 2>/dev/null || echo "unknown")|$ISO_REAL"
+    if [ ! -f "$ISO_META_FILE" ] || [ "$(cat "$ISO_META_FILE" 2>/dev/null || true)" != "$ISO_SIG" ]; then
+        rm -f "$ISO_LAYERS/minimal.squashfs" "$ISO_LAYERS/minimal.squashfs.part" \
+              "$ISO_LAYERS/minimal.standard.squashfs" "$ISO_LAYERS/minimal.standard.squashfs.part" \
+              "$ISO_META_FILE"
+    fi
+    is_valid_squashfs() {
+        local f="$1"
+        [ -s "$f" ] || return 1
+        local magic
+        magic="$(od -An -tx1 -N4 "$f" 2>/dev/null | tr -d ' \n')"
+        [ "$magic" = "68737173" ] || [ "$magic" = "73717368" ]
+    }
     for layer in minimal minimal.standard; do
-        if [ ! -f "$ISO_LAYERS/$layer.squashfs" ]; then
+        layer_dst="$ISO_LAYERS/$layer.squashfs"
+        layer_part="$layer_dst.part"
+        if ! is_valid_squashfs "$layer_dst"; then
+            rm -f "$layer_dst" "$layer_part"
             echo "  Extracting casper/$layer.squashfs from $(basename "$UBUNTU_ISO")..."
-            7z x -so "$UBUNTU_ISO" "casper/$layer.squashfs" > "$ISO_LAYERS/$layer.squashfs.part"
-            mv -f "$ISO_LAYERS/$layer.squashfs.part" "$ISO_LAYERS/$layer.squashfs"
+            if ! 7z x -so "$UBUNTU_ISO" "casper/$layer.squashfs" > "$layer_part"; then
+                rm -f "$layer_part"
+                echo "ERROR: failed to extract casper/$layer.squashfs from $UBUNTU_ISO" >&2
+                exit 1
+            fi
+            if ! is_valid_squashfs "$layer_part"; then
+                rm -f "$layer_part"
+                echo "ERROR: casper/$layer.squashfs missing or invalid in $UBUNTU_ISO (use an Ubuntu 26.04 ARM64 Desktop ISO, not Server ISO)" >&2
+                exit 1
+            fi
+            mv -f "$layer_part" "$layer_dst"
         fi
     done
+    printf '%s\n' "$ISO_SIG" > "$ISO_META_FILE"
     # Mount both squashfs layers with overlayfs to preserve whiteouts/opaque dirs cleanly
     MNT_BASE="$BUILD_DIR/mnt-base"
     MNT_DESK="$BUILD_DIR/mnt-desk"
