@@ -3,6 +3,7 @@
 """Fetch minimal Ubuntu 26.04 (resolute) ARM64 dev sysroot & Meson >=1.5 wheel."""
 import argparse
 import concurrent.futures
+import hashlib
 import lzma
 import os
 from pathlib import Path
@@ -90,6 +91,24 @@ def fetch_bytes(url: str) -> bytes:
     raise last_err
 
 
+def sha256_bytes(data: bytes) -> str:
+    return hashlib.sha256(data).hexdigest()
+
+
+def sha256_file(path: Path) -> str:
+    h = hashlib.sha256()
+    with path.open("rb") as f:
+        for chunk in iter(lambda: f.read(1 << 20), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def write_bytes_atomic(dst: Path, data: bytes) -> None:
+    part = dst.with_name(dst.name + ".part")
+    part.write_bytes(data)
+    part.replace(dst)
+
+
 def parse_packages(raw: bytes) -> dict[str, dict[str, str]]:
     text = lzma.decompress(raw).decode("utf-8", errors="replace")
     pkgs = {}
@@ -158,9 +177,7 @@ def main():
         whl_path.parent.mkdir(parents=True, exist_ok=True)
         if not whl_path.exists():
             print(f"Downloading {whl_url}", flush=True)
-            part_path = whl_path.with_suffix(whl_path.suffix + ".part")
-            part_path.write_bytes(fetch_bytes(whl_url))
-            part_path.replace(whl_path)
+            write_bytes_atomic(whl_path, fetch_bytes(whl_url))
         if meson_dir.exists():
             shutil.rmtree(meson_dir)
         meson_dir.mkdir(parents=True)
@@ -178,11 +195,27 @@ def main():
     idx = {}
     for comp in ("main", "universe"):
         cache_idx = deb_cache / f"resolute-{comp}-Packages.xz"
-        if not cache_idx.exists():
+        parsed = None
+        if cache_idx.exists():
+            try:
+                parsed = parse_packages(cache_idx.read_bytes())
+                if not parsed:
+                    raise ValueError("empty package index")
+            except (lzma.LZMAError, OSError, ValueError) as exc:
+                print(
+                    f"Warning: cached index {cache_idx.name} is corrupt ({exc}); re-downloading...",
+                    flush=True,
+                )
+                cache_idx.unlink(missing_ok=True)
+                parsed = None
+        if parsed is None:
             url = f"{mirror}/dists/resolute/{comp}/binary-arm64/Packages.xz"
             print(f"Fetching {url}...", flush=True)
-            cache_idx.write_bytes(fetch_bytes(url))
-        parsed = parse_packages(cache_idx.read_bytes())
+            raw = fetch_bytes(url)
+            parsed = parse_packages(raw)
+            if not parsed:
+                raise RuntimeError(f"Fetched empty package index from {url}")
+            write_bytes_atomic(cache_idx, raw)
         for k, v in parsed.items():
             idx.setdefault(k, v)
 
@@ -199,18 +232,36 @@ def main():
         if name not in idx:
             missing.append(name)
             continue
-        fn = idx[name]["Filename"]
+        stanza = idx[name]
+        fn = stanza.get("Filename")
+        expected_sha256 = stanza.get("SHA256", "").strip().lower()
+        if not fn or not expected_sha256:
+            raise RuntimeError(f"Package index stanza for {name} is missing Filename or SHA256")
         dst = deb_cache / Path(fn).name
-        to_download.append((name, f"{mirror}/{fn}", dst))
+        to_download.append((name, f"{mirror}/{fn}", dst, expected_sha256))
     if missing:
-        print(f"Note: optional packages not found in resolute index: {missing}", flush=True)
+        raise RuntimeError(
+            f"Required Ubuntu 26.04 (resolute) packages missing from mirror index: {', '.join(missing)}"
+        )
 
     def dl_one(item):
-        name, url, dst = item
-        if not dst.exists():
-            part = dst.with_suffix(dst.suffix + ".part")
-            part.write_bytes(fetch_bytes(url))
-            part.replace(dst)
+        name, url, dst, expected_sha256 = item
+        if dst.exists():
+            actual = sha256_file(dst)
+            if actual == expected_sha256:
+                return name, dst
+            print(
+                f"Warning: cached {dst.name} SHA256 mismatch ({actual[:12]} != {expected_sha256[:12]}); re-downloading...",
+                flush=True,
+            )
+            dst.unlink(missing_ok=True)
+        raw = fetch_bytes(url)
+        actual = sha256_bytes(raw)
+        if actual != expected_sha256:
+            raise RuntimeError(
+                f"SHA256 mismatch for {name} ({url}): got {actual}, expected {expected_sha256}"
+            )
+        write_bytes_atomic(dst, raw)
         return name, dst
 
     print(f"Downloading {len(to_download)} Ubuntu 26.04 arm64 debs...", flush=True)
