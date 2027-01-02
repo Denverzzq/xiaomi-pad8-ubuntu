@@ -23,9 +23,9 @@ This guide walks through installing **HyperOS + native Ubuntu 26.04 LTS dual-boo
    ```
    *(On non-systemd WSL2, if `chroot` reports `Exec format error`, register `qemu-aarch64` once via `sudo tee /proc/sys/fs/binfmt_misc/register < /usr/lib/binfmt.d/qemu-aarch64.conf`.)*
 2. **Download the Release Open-Source Kit** into `./work/release/`:
-   - `yupei-ubuntu-v1.0.3-kernel-modules.tar.gz`
-   - `yupei-ubuntu-v1.0.3-mesa-26.2.6-arm64.tar.gz`
-   - `yupei-ubuntu-v1.0.3-userspace-tools.tar.gz`
+   - `yupei-ubuntu-v1.0.4-kernel-modules.tar.gz`
+   - `yupei-ubuntu-v1.0.4-mesa-26.2.6-arm64.tar.gz`
+   - `yupei-ubuntu-v1.0.4-userspace-tools.tar.gz`
    - `SHA256SUMS.assets`
 3. **Download Skyward Recovery** from [Denverzzq/skyward-pad8-main Releases](https://github.com/Denverzzq/skyward-pad8-main/releases/tag/v0.6.1): `skyward-v0.6.1-yupei-OS4.0.12.0.XPZCNXM.zip` (verify against `SHA256SUMS`).
 4. **Download official Ubuntu 26.04 ARM64 Desktop ISO**: `ubuntu-26.04-desktop-arm64.iso` (pass the ISO directly; the script extracts and merges desktop layers automatically).
