@@ -1,0 +1,45 @@
+From b7e7a87a3f477dbfa6d97a9d7447b174309c4ca4 Mon Sep 17 00:00:00 2001
+From: yupei-dev <yupei-dev@localhost>
+Date: Sat, 2 Jan 2027 12:10:24 +0800
+Subject: [PATCH] wifi: ath12k: always disable hybrid-AHB CE IRQs on stop and
+ guard CE ISR
+
+Hybrid-AHB (WCN7750) does not register a standard AHB rproc crash notifier, so WPSS crash sets ATH12K_FLAG_CRASH_FLUSH on QMI SERVER_EXIT without disabling CE IRQs. Skipping ath12k_ahb_hybrid_ce_irqs_disable() on CRASH_FLUSH left devm-managed CE IRQs armed during remove/teardown while CE pipes and ath12k_base were freed.
+
+Unconditionally call the already-idempotent ath12k_ahb_hybrid_ce_irqs_disable() in ath12k_ahb_hybrid_stop(), and check ATH12K_FLAG_CE_IRQ_ENABLED at the entry of ath12k_ahb_hybrid_ce_interrupt_handler() to match the PCI CE ISR.
+---
+ drivers/net/wireless/ath/ath12k/ahb.c | 9 ++++++---
+ 1 file changed, 6 insertions(+), 3 deletions(-)
+
+diff --git a/drivers/net/wireless/ath/ath12k/ahb.c b/drivers/net/wireless/ath/ath12k/ahb.c
+index 2e3e7bb47..21fe92126 100644
+--- a/drivers/net/wireless/ath/ath12k/ahb.c
++++ b/drivers/net/wireless/ath/ath12k/ahb.c
+@@ -1280,9 +1280,13 @@ static void ath12k_ahb_hybrid_ce_workqueue(struct work_struct *work)
+ static irqreturn_t ath12k_ahb_hybrid_ce_interrupt_handler(int irq, void *arg)
+ {
+ 	struct ath12k_ce_pipe *ce_pipe = arg;
++	struct ath12k_base *ab = ce_pipe->ab;
++
++	if (!test_bit(ATH12K_FLAG_CE_IRQ_ENABLED, &ab->dev_flags))
++		return IRQ_HANDLED;
+ 
+ 	ce_pipe->timestamp = jiffies;
+-	ath12k_ahb_hybrid_ce_irq_disable(ce_pipe->ab, ce_pipe->pipe_num);
++	ath12k_ahb_hybrid_ce_irq_disable(ab, ce_pipe->pipe_num);
+ 	queue_work(system_bh_wq, &ce_pipe->intr_wq);
+ 
+ 	return IRQ_HANDLED;
+@@ -1298,8 +1302,7 @@ static int ath12k_ahb_hybrid_start(struct ath12k_base *ab)
+ 
+ static void ath12k_ahb_hybrid_stop(struct ath12k_base *ab)
+ {
+-	if (!test_bit(ATH12K_FLAG_CRASH_FLUSH, &ab->dev_flags))
+-		ath12k_ahb_hybrid_ce_irqs_disable(ab);
++	ath12k_ahb_hybrid_ce_irqs_disable(ab);
+ 	ath12k_ahb_sync_ce_irqs(ab);
+ 	ath12k_ahb_cancel_workqueue(ab);
+ 	timer_delete_sync(&ab->rx_replenish_retry);
+-- 
+2.43.0
+
