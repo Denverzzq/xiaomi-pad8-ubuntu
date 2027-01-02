@@ -1,0 +1,87 @@
+From 2dc6320c1383111199cbf849c072182af1c5b5ab Mon Sep 17 00:00:00 2001
+From: yupei-dev <yupei-dev@localhost>
+Date: Sat, 2 Jan 2027 14:51:58 +0800
+Subject: [PATCH] power: supply: xiaomi_qbg: stop fast charge on RSOC failure
+ and wake waiters on PDR down
+
+When ADSP SSR or charger_pd restart brings PDR down or causes QBG_PROP_RSOC reads to fail, xiaomi_qbg_policy_eval_locked() previously returned without stopping the local I2C11 BQ25960 charge pump, leaving it unsupervised until the 30s hardware watchdog latched a fault. Meanwhile pdr_notify(!up) cleared service_up without waking blocked GLINK waiters or scheduling immediate policy teardown.
+
+Wake in-flight channel waiters with -ENODEV and immediately schedule policy_work on PDR down, and fail-closed by calling xiaomi_qbg_stop_fast_charge() whenever QBG_PROP_RSOC fails while PPS/HV-PD is active.
+---
+ drivers/power/supply/xiaomi_qbg.c | 34 +++++++++++++++++++++++--------
+ 1 file changed, 25 insertions(+), 9 deletions(-)
+
+diff --git a/drivers/power/supply/xiaomi_qbg.c b/drivers/power/supply/xiaomi_qbg.c
+index 658e18f92..996f07bcc 100644
+--- a/drivers/power/supply/xiaomi_qbg.c
++++ b/drivers/power/supply/xiaomi_qbg.c
+@@ -371,32 +371,44 @@ static void xiaomi_mca_callback(const void *data, size_t len, void *priv)
+ 	xiaomi_chan_rx(&xq->mca, data, len);
+ }
+ 
++static void xiaomi_chan_set_service_state(struct xiaomi_glink_chan *ch, bool up)
++{
++	unsigned long flags;
++
++	spin_lock_irqsave(&ch->rx_lock, flags);
++	ch->service_up = up;
++	if (!up && ch->waiting) {
++		ch->rx_err = -ENODEV;
++		ch->waiting = false;
++		complete(&ch->ack);
++	}
++	spin_unlock_irqrestore(&ch->rx_lock, flags);
++}
++
+ static void xiaomi_qbg_pdr_notify(void *priv, int state)
+ {
+ 	struct xiaomi_qbg *xq = priv;
+ 	bool up = (state == SERVREG_SERVICE_STATE_UP);
+-	unsigned long flags;
+ 
+-	spin_lock_irqsave(&xq->qbg.rx_lock, flags);
+-	xq->qbg.service_up = up;
+-	spin_unlock_irqrestore(&xq->qbg.rx_lock, flags);
++	xiaomi_chan_set_service_state(&xq->qbg, up);
+ 
+ 	if (up)
+ 		xiaomi_qbg_schedule_init_work(xq);
++	else
++		xiaomi_qbg_mod_policy_work(xq, 0, false);
+ }
+ 
+ static void xiaomi_mca_pdr_notify(void *priv, int state)
+ {
+ 	struct xiaomi_qbg *xq = priv;
+ 	bool up = (state == SERVREG_SERVICE_STATE_UP);
+-	unsigned long flags;
+ 
+-	spin_lock_irqsave(&xq->mca.rx_lock, flags);
+-	xq->mca.service_up = up;
+-	spin_unlock_irqrestore(&xq->mca.rx_lock, flags);
++	xiaomi_chan_set_service_state(&xq->mca, up);
+ 
+ 	if (up)
+ 		xiaomi_qbg_mod_policy_work(xq, msecs_to_jiffies(500), false);
++	else
++		xiaomi_qbg_mod_policy_work(xq, 0, false);
+ }
+ 
+ /*
+@@ -1123,8 +1135,12 @@ static void xiaomi_qbg_policy_eval_locked(struct xiaomi_qbg *xq)
+ 		return;
+ 
+ 	ret = xiaomi_chan_read_u32(xq, &xq->qbg, QBG_PROP_RSOC, &soc);
+-	if (ret)
++	if (ret) {
++		if (xq->cp_state != QBG_CP_OFF || xq->cp_active ||
++		    xq->cp_state_hinted || xq->hv_pd_active)
++			xiaomi_qbg_stop_fast_charge(xq, false, "rsoc-read-failed");
+ 		return;
++	}
+ 	soc = clamp_val((s32)soc, 0, 100);
+ 
+ 	if (xiaomi_chan_read_u32(xq, &xq->qbg, QBG_PROP_VOLTAGE, &vbat_raw))
+-- 
+2.43.0
+
