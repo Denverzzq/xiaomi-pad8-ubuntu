@@ -542,6 +542,12 @@ verify_firmware() {
     }
 
     echo "=== Verifying Xiaomi Pad 8 (yupei) Firmware Tree: $dir ==="
+    if [ "${MODE:-}" = "verify" ] && [ -d "$dir/stock-dt" ] && \
+       { [ ! -s "$dir/stock-dt/stock-base.dtb" ] || [ ! -s "$dir/stock-dt/yupei-dtbo.dtbo" ]; } && \
+       { [ -s "$dir/stock-dt/dtbo_a.img" ] || [ -s "$dir/stock-dt/vendor_boot_a.img" ]; }; then
+        echo "--- Attempting to extract missing stock DTB/DTBO from saved images ---"
+        extract_dtbs_from_images "$dir/stock-dt"
+    fi
     echo "--- Stock Device Tree (for prepare-boot-dtb-yupei.py) ---"
     check_file "stock-dt/stock-base.dtb" "Stock SM8735 base DTB"
     check_file "stock-dt/yupei-dtbo.dtbo" "Stock yupei board DTBO"
