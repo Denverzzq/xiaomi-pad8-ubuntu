@@ -1,0 +1,165 @@
+From 8cb10ae19d88781cfba2f1bd66620b87e54f0c25 Mon Sep 17 00:00:00 2001
+From: yupei-dev <yupei-dev@localhost>
+Date: Sat, 2 Jan 2027 17:14:58 +0800
+Subject: [PATCH] ASoC: codecs: sia91xx: restart amp on switch_put, harden
+ shutdown fallback, and add PM/IRQ disable
+
+1. In sia91xx_switch_put(), call sia91xx_start_locked() when re-enabling Amp Switch while stream_active is true so speakers unmute immediately without restarting playback.
+
+2. In sia91xx_soft_shutdown_locked(), fall back to direct SIA91XX_REG_SYS_CTRL hardware shutdown on any non-zero shutdown_regs error, not only -EAGAIN.
+
+3. Add suspend/resume PM ops and idempotent disable_irq(i2c->irq) in suspend/remove/shutdown so fault GPIOs cannot trigger I2C15 traffic while the bus is suspended or tearing down.
+---
+ sound/soc/codecs/snd-soc-sia91xx.c | 72 +++++++++++++++++++++++++++++-
+ 1 file changed, 70 insertions(+), 2 deletions(-)
+
+diff --git a/sound/soc/codecs/snd-soc-sia91xx.c b/sound/soc/codecs/snd-soc-sia91xx.c
+index 752a9b940..e4248d4c4 100644
+--- a/sound/soc/codecs/snd-soc-sia91xx.c
++++ b/sound/soc/codecs/snd-soc-sia91xx.c
+@@ -33,6 +33,7 @@
+ #include <linux/interrupt.h>
+ #include <linux/module.h>
+ #include <linux/mutex.h>
++#include <linux/pm.h>
+ #include <linux/of.h>
+ #include <linux/regmap.h>
+ #include <linux/slab.h>
+@@ -236,6 +237,8 @@ struct sia91xx_priv {
+ 	bool playing;
+ 	bool amp_switch;
+ 	bool fault_latched;
++	bool suspended;
++	bool irq_disabled;
+ 	unsigned int fault_count;
+ 	u16 last_int_reg;
+ 	unsigned int volume;
+@@ -542,7 +545,7 @@ static int sia91xx_soft_shutdown_locked(struct sia91xx_priv *priv)
+ 	if (priv->fw_ready && priv->num_shutdown_regs > 0) {
+ 		ret = sia91xx_exec_proc_list(priv, priv->shutdown_regs,
+ 					     priv->num_shutdown_regs, false);
+-		if (ret == -EAGAIN) {
++		if (ret) {
+ 			ret = sia91xx_write(priv, SIA91XX_REG_SYS_CTRL,
+ 					    SIA9187_SYS_CTRL_SHUTDOWN);
+ 			usleep_range(1000, 1500);
+@@ -563,7 +566,8 @@ static int sia91xx_start_locked(struct sia91xx_priv *priv)
+ 	u16 stat = 0;
+ 	int ret;
+ 
+-	if (!priv->fw_ready || !priv->amp_switch || priv->fault_latched)
++	if (!priv->fw_ready || !priv->amp_switch || priv->fault_latched ||
++	    priv->suspended)
+ 		return 0;
+ 	if (priv->playing)
+ 		return 0;
+@@ -622,6 +626,10 @@ static irqreturn_t sia91xx_irq_thread(int irq, void *data)
+ 	u16 int_reg = 0, int_en = 0, int_stat = 0;
+ 
+ 	mutex_lock(&priv->lock);
++	if (priv->suspended) {
++		mutex_unlock(&priv->lock);
++		return IRQ_HANDLED;
++	}
+ 	if (sia91xx_read(priv, SIA91XX_REG_INT_REG, &int_reg) ||
+ 	    sia91xx_read(priv, SIA91XX_REG_INT_EN, &int_en)) {
+ 		mutex_unlock(&priv->lock);
+@@ -838,6 +846,8 @@ static int sia91xx_switch_put(struct snd_kcontrol *kc,
+ 	priv->amp_switch = enable;
+ 	if (!enable && priv->playing)
+ 		sia91xx_soft_shutdown_locked(priv);
++	else if (enable && READ_ONCE(priv->stream_active) && !priv->suspended)
++		sia91xx_start_locked(priv);
+ 	mutex_unlock(&priv->lock);
+ 	return 1;
+ }
+@@ -1027,13 +1037,68 @@ static int sia91xx_i2c_probe(struct i2c_client *i2c)
+ 					       &sia91xx_dai, 1);
+ }
+ 
++static void sia91xx_disable_irq_once(struct sia91xx_priv *priv)
++{
++	struct i2c_client *i2c = to_i2c_client(priv->dev);
++
++	if (i2c->irq > 0 && !priv->irq_disabled) {
++		disable_irq(i2c->irq);
++		priv->irq_disabled = true;
++	}
++}
++
++static void sia91xx_enable_irq_once(struct sia91xx_priv *priv)
++{
++	struct i2c_client *i2c = to_i2c_client(priv->dev);
++
++	if (i2c->irq > 0 && priv->irq_disabled) {
++		priv->irq_disabled = false;
++		enable_irq(i2c->irq);
++	}
++}
++
++static int sia91xx_suspend(struct device *dev)
++{
++	struct sia91xx_priv *priv = dev_get_drvdata(dev);
++
++	WRITE_ONCE(priv->stream_active, false);
++	cancel_delayed_work_sync(&priv->start_work);
++	sia91xx_disable_irq_once(priv);
++
++	mutex_lock(&priv->lock);
++	priv->suspended = true;
++	if (priv->playing)
++		sia91xx_soft_shutdown_locked(priv);
++	else
++		sia91xx_write(priv, SIA91XX_REG_INT_EN, 0x0000);
++	mutex_unlock(&priv->lock);
++
++	return 0;
++}
++
++static int sia91xx_resume(struct device *dev)
++{
++	struct sia91xx_priv *priv = dev_get_drvdata(dev);
++
++	mutex_lock(&priv->lock);
++	priv->suspended = false;
++	mutex_unlock(&priv->lock);
++
++	sia91xx_enable_irq_once(priv);
++	return 0;
++}
++
++static DEFINE_SIMPLE_DEV_PM_OPS(sia91xx_pm_ops, sia91xx_suspend, sia91xx_resume);
++
+ static void sia91xx_i2c_remove(struct i2c_client *i2c)
+ {
+ 	struct sia91xx_priv *priv = i2c_get_clientdata(i2c);
+ 
+ 	WRITE_ONCE(priv->stream_active, false);
+ 	cancel_delayed_work_sync(&priv->start_work);
++	sia91xx_disable_irq_once(priv);
+ 	mutex_lock(&priv->lock);
++	priv->suspended = true;
+ 	sia91xx_soft_shutdown_locked(priv);
+ 	sia91xx_free_fw_tables_locked(priv);
+ 	mutex_unlock(&priv->lock);
+@@ -1047,7 +1112,9 @@ static void sia91xx_i2c_shutdown(struct i2c_client *i2c)
+ 		return;
+ 	WRITE_ONCE(priv->stream_active, false);
+ 	cancel_delayed_work_sync(&priv->start_work);
++	sia91xx_disable_irq_once(priv);
+ 	mutex_lock(&priv->lock);
++	priv->suspended = true;
+ 	sia91xx_soft_shutdown_locked(priv);
+ 	mutex_unlock(&priv->lock);
+ }
+@@ -1071,6 +1138,7 @@ static struct i2c_driver sia91xx_i2c_driver = {
+ 		.name = "sia91xx",
+ 		.of_match_table = sia91xx_of_match,
+ 		.dev_groups = sia91xx_groups,
++		.pm = pm_sleep_ptr(&sia91xx_pm_ops),
+ 	},
+ 	.probe = sia91xx_i2c_probe,
+ 	.remove = sia91xx_i2c_remove,
+-- 
+2.43.0
+
